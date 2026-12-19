@@ -1,9 +1,11 @@
 package com.miuixmusic.player.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -11,6 +13,7 @@ import com.miuixmusic.player.ui.components.MiniPlayer
 import com.miuixmusic.player.ui.screens.HomeScreen
 import com.miuixmusic.player.ui.screens.LocalMusicScreen
 import com.miuixmusic.player.ui.screens.MineScreen
+import com.miuixmusic.player.ui.screens.PlayerDetailScreen
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -32,11 +35,18 @@ private val bottomTabs = listOf(
 @Composable
 fun MainApp() {
     var selectedIndex by rememberSaveable { mutableIntStateOf(0) }
+    var showPlayerDetail by rememberSaveable { mutableStateOf(false) }
+
+    if (showPlayerDetail) {
+        BackHandler { showPlayerDetail = false }
+        PlayerDetailScreen(onBack = { showPlayerDetail = false })
+        return
+    }
 
     Scaffold(
         bottomBar = {
             Column {
-                MiniPlayer()
+                MiniPlayer(onOpenPlayer = { showPlayerDetail = true })
                 NavigationBar {
                     bottomTabs.forEachIndexed { index, tab ->
                         NavigationBarItem(
