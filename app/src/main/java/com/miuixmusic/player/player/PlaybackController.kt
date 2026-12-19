@@ -19,6 +19,7 @@ data class PlaybackState(
     val durationMs: Long = 0L,
     val queueSize: Int = 0,
     val index: Int = -1,
+    val queue: List<LocalAudio> = emptyList(),
 )
 
 /**
@@ -123,6 +124,7 @@ class PlaybackController private constructor(context: Context) {
             durationMs = if (duration > 0) duration else (current?.durationMs ?: 0L),
             queueSize = queue.size,
             index = player.currentMediaItemIndex,
+            queue = queue,
         )
     }
 
