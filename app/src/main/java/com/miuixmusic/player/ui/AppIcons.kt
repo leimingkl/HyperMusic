@@ -1,0 +1,55 @@
+package com.miuixmusic.player.ui
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.vector.addPath
+import androidx.compose.ui.unit.dp
+
+/**
+ * 内置的最小图标集合。
+ *
+ * 直接以 24dp 视口构造 ImageVector，不引入额外图标依赖；
+ * 后续如需替换为 Miuix 可变符号图标，可改为 `miuix-icons-symbol` 提供的 Symbol。
+ */
+object AppIcons {
+
+    /** 首页 */
+    val Home: ImageVector by lazy {
+        buildIcon(
+            name = "Home",
+            pathData = "M10,20v-6h4v6h5v-8h3L12,3 2,12h3v8z",
+        )
+    }
+
+    /** 本地音乐 */
+    val LocalMusic: ImageVector by lazy {
+        buildIcon(
+            name = "LocalMusic",
+            pathData = "M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55 -2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4V7h4V3h-6z",
+        )
+    }
+
+    /** 我的 */
+    val Mine: ImageVector by lazy {
+        buildIcon(
+            name = "Mine",
+            pathData = "M12,12c2.21,0 4,-1.79 4,-4s-1.79,-4 -4,-4 -4,1.79 -4,4 1.79,4 4,4zM12,14c-2.67,0 -8,1.34 -8,4v2h16v-2c0,-2.66 -5.33,-4 -8,-4z",
+        )
+    }
+
+    private fun buildIcon(name: String, pathData: String): ImageVector =
+        ImageVector.Builder(
+            name = name,
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = PathParser().parsePathString(pathData).toNodes(),
+                fill = SolidColor(Color.Black),
+            )
+        }.build()
+}
