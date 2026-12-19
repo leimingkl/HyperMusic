@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 0a9cdaac69a871d0d87d782288629842_0a1e70edfb8d11f1a15652540072b1e8
-    ReservedCode1: AFnVTkUuCIRSXF6rZLxf2j2T0bLyam6li4bov80SXFDuO/pBYyTGUBETmKeprZxVU+MrIfFVsHZBLCmmUFQNecs50rmoSV6nEVVyC2T5OCuWh91PQq9F+pDcW08Nt7pUoD06kLCsomoMJx2raMPveiVplLBUgEdphWscGuHhVBzk/mgS44vEbMVqUWI=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 0a9cdaac69a871d0d87d782288629842_0a1e70edfb8d11f1a15652540072b1e8
-    ReservedCode2: AFnVTkUuCIRSXF6rZLxf2j2T0bLyam6li4bov80SXFDuO/pBYyTGUBETmKeprZxVU+MrIfFVsHZBLCmmUFQNecs50rmoSV6nEVVyC2T5OCuWh91PQq9F+pDcW08Nt7pUoD06kLCsomoMJx2raMPveiVplLBUgEdphWscGuHhVBzk/mgS44vEbMVqUWI=
----
-
 # MiuixMusic（由AI制作）
 
 使用 [Miuix](https://github.com/compose-miuix-ui/miuix)（Compose Multiplatform 的 Android 构件）搭建的最小 Android App 骨架：
@@ -63,7 +52,7 @@ MiuixMusic/
 ## 本机运行前提
 
 本机目前**未安装 JDK / Android SDK / Android Studio**（已核对：`java`、`gradle`、`studio64.exe` 均不存在，
-`JAVA_HOME`、`ANDROID_HOME`、`ANDROID_SDK_ROOT` 均为空；仅 `C:\Users\18509\Desktop\platform-tools\adb.exe` 存在）。
+`JAVA_HOME`、`ANDROID_HOME`、`ANDROID_SDK_ROOT` 均为空；仅 `C:\Users\username\Desktop\platform-tools\adb.exe` 存在）。
 因此本工程在此环境下**未执行编译验证**，需要先补齐环境：
 
 1. 安装 Android Studio（自带 JDK 21，满足 AGP 9 要求的 17+）。
@@ -82,7 +71,7 @@ sdk.dir=C\:\\Users\\<用户名>\\AppData\\Local\\Android\\Sdk
 ./gradlew :app:installDebug        # 已连接设备时直接安装
 ```
 
-本机已有 `adb`（`C:\Users\18509\Desktop\platform-tools\adb.exe`），装好 SDK 构建出 APK 后可直接 `adb install -r <apk>`。
+本机已有 `adb`（`C:\Users\username\Desktop\platform-tools\adb.exe`），装好 SDK 构建出 APK 后可直接 `adb install -r <apk>`。
 
 ## 更换包名
 
