@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
@@ -41,7 +42,10 @@ import kotlinx.coroutines.delay
 
 /** 底部迷你播放条：无曲目时不占位 */
 @Composable
-fun MiniPlayer(modifier: Modifier = Modifier) {
+fun MiniPlayer(
+    onOpenPlayer: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val controller = remember { PlaybackController.get(context) }
     val state by controller.state.collectAsState()
@@ -59,6 +63,7 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
             current = current,
             state = state,
             controller = controller,
+            onOpenPlayer = onOpenPlayer,
             modifier = modifier,
         )
     }
@@ -69,6 +74,7 @@ private fun MiniPlayerBar(
     current: LocalAudio,
     state: PlaybackState,
     controller: PlaybackController,
+    onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val dark = isSystemInDarkTheme()
@@ -90,11 +96,18 @@ private fun MiniPlayerBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(barColor),
+            .background(barColor)
+            .clickable { onOpenPlayer() },
     ) {
         Box(Modifier.fillMaxWidth().height(0.6.dp).background(dividerColor))
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                CoverArt(
+                    audio = current,
+                    modifier = Modifier.size(44.dp),
+                    cornerRadius = 10.dp,
+                )
+                Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     BasicText(
                         text = current.title,
