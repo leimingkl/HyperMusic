@@ -1,16 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 0a9cdaac69a871d0d87d782288629842_c92d7edcfba811f19b6352540072b1e8
-    ReservedCode1: m5iHbqFMWXn3bjOLKPxBmuHW57shdX/9DokrCNuRo7a0+NXPGYLG37yfrYkj7Tpgzu6fxxCYn7Nk7zCODRnLlQvFFK9pWXOBuQ1jgdGfDPqRxjXn8q/WmEJKYRHWeQHTFNvKh0pWjlPAiBMdC+jjeoMh56M/ViSGqMLPw41WDH2LM/RxpPuPSRCWCUE=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 0a9cdaac69a871d0d87d782288629842_c92d7edcfba811f19b6352540072b1e8
-    ReservedCode2: m5iHbqFMWXn3bjOLKPxBmuHW57shdX/9DokrCNuRo7a0+NXPGYLG37yfrYkj7Tpgzu6fxxCYn7Nk7zCODRnLlQvFFK9pWXOBuQ1jgdGfDPqRxjXn8q/WmEJKYRHWeQHTFNvKh0pWjlPAiBMdC+jjeoMh56M/ViSGqMLPw41WDH2LM/RxpPuPSRCWCUE=
----
-
-
-
 # HyperMusic —— 基于 Miuix 的音乐播放器
 
 一款 Android 本地音乐播放器：界面基于 [Miuix](https://github.com/compose-miuix-ui/miuix)（Compose Multiplatform 的 Android 构件），播放内核为 AndroidX Media3 / ExoPlayer，构建走 GitHub Actions 云端完成。
@@ -130,4 +117,3 @@ HyperMusic/
 - 完成包名迁移并同步仓库与应用名。
 
 *（内容由 AI 生成，仅供参考）*
-*（内容由AI生成，仅供参考）*
