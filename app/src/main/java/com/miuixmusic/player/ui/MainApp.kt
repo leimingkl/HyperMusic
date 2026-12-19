@@ -1,5 +1,6 @@
 package com.miuixmusic.player.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
@@ -9,7 +10,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import com.miuixmusic.player.ui.components.MiniPlayer
+import com.miuixmusic.player.ui.screens.AccountScreen
 import com.miuixmusic.player.ui.screens.HomeScreen
 import com.miuixmusic.player.ui.screens.LocalMusicScreen
 import com.miuixmusic.player.ui.screens.MineScreen
@@ -36,6 +39,19 @@ private val bottomTabs = listOf(
 fun MainApp() {
     var selectedIndex by rememberSaveable { mutableIntStateOf(0) }
     var showPlayerDetail by rememberSaveable { mutableStateOf(false) }
+    var showAccount by rememberSaveable { mutableStateOf(false) }
+
+    if (showAccount) {
+        BackHandler { showAccount = false }
+        val context = LocalContext.current
+        AccountScreen(
+            onBack = { showAccount = false },
+            onLoginClick = {
+                Toast.makeText(context, "酷狗概念版登录接入中", Toast.LENGTH_SHORT).show()
+            },
+        )
+        return
+    }
 
     if (showPlayerDetail) {
         BackHandler { showPlayerDetail = false }
@@ -63,7 +79,7 @@ fun MainApp() {
         when (selectedIndex) {
             0 -> HomeScreen(innerPadding)
             1 -> LocalMusicScreen(innerPadding)
-            else -> MineScreen(innerPadding)
+            else -> MineScreen(innerPadding, onOpenAccount = { showAccount = true })
         }
     }
 }
