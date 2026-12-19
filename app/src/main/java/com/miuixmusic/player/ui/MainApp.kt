@@ -1,0 +1,54 @@
+package com.miuixmusic.player.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.miuixmusic.player.ui.screens.HomeScreen
+import com.miuixmusic.player.ui.screens.LocalMusicScreen
+import com.miuixmusic.player.ui.screens.MineScreen
+import top.yukonga.miuix.kmp.basic.NavigationBar
+import top.yukonga.miuix.kmp.basic.NavigationBarItem
+import top.yukonga.miuix.kmp.basic.Scaffold
+
+private data class BottomTab(
+    val label: String,
+    val icon: ImageVector,
+)
+
+private val bottomTabs = listOf(
+    BottomTab("首页", AppIcons.Home),
+    BottomTab("本地音乐", AppIcons.LocalMusic),
+    BottomTab("我的", AppIcons.Mine),
+)
+
+/**
+ * 应用主框架：仅底部导航栏 + 三个空白占位页面。
+ */
+@Composable
+fun MainApp() {
+    var selectedIndex by rememberSaveable { mutableIntStateOf(0) }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                bottomTabs.forEachIndexed { index, tab ->
+                    NavigationBarItem(
+                        selected = selectedIndex == index,
+                        onClick = { selectedIndex = index },
+                        icon = tab.icon,
+                        label = tab.label,
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
+        when (selectedIndex) {
+            0 -> HomeScreen(innerPadding)
+            1 -> LocalMusicScreen(innerPadding)
+            else -> MineScreen(innerPadding)
+        }
+    }
+}
