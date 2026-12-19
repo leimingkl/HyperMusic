@@ -9,7 +9,7 @@ AIGC:
     ReservedCode2: AFnVTkUuCIRSXF6rZLxf2j2T0bLyam6li4bov80SXFDuO/pBYyTGUBETmKeprZxVU+MrIfFVsHZBLCmmUFQNecs50rmoSV6nEVVyC2T5OCuWh91PQq9F+pDcW08Nt7pUoD06kLCsomoMJx2raMPveiVplLBUgEdphWscGuHhVBzk/mgS44vEbMVqUWI=
 ---
 
-# MiuixMusic（Miuix 底栏骨架）
+# MiuixMusic（由AI制作）
 
 使用 [Miuix](https://github.com/compose-miuix-ui/miuix)（Compose Multiplatform 的 Android 构件）搭建的最小 Android App 骨架：
 **只有底部导航栏 + 三个占位页面**，不含任何业务功能。
