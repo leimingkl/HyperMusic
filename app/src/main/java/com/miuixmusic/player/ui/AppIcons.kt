@@ -54,6 +54,22 @@ object AppIcons {
         )
     }
 
+    /** 账号头像占位 */
+    val Account: ImageVector by lazy {
+        buildIcon(
+            name = "Account",
+            pathData = "M12,12c2.21,0 4,-1.79 4,-4s-1.79,-4 -4,-4 -4,1.79 -4,4 1.79,4 4,4zM12,14c-2.67,0 -8,1.34 -8,4v2h16v-2c0,-2.66 -5.33,-4 -8,-4z",
+        )
+    }
+
+    /** 右向箭头（列表 / 卡片入口指示） */
+    val ChevronRight: ImageVector by lazy {
+        buildIcon(
+            name = "ChevronRight",
+            pathData = "M8.59,16.59L13.17,12 8.59,7.41 10,6l6,6 -6,6z",
+        )
+    }
+
     private fun buildIcon(name: String, pathData: String): ImageVector =
         ImageVector.Builder(
             name = name,
