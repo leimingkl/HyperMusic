@@ -46,7 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 鏈湴闊充箰椤碉細鎵弿 + 缁撴灉鎸佷箙鍖?+ 鐐瑰嚮鎾斁 */
+/** 本地音乐页：扫描 + 结果持久化 + 点击播放 */
 @Composable
 fun LocalMusicScreen(innerPadding: PaddingValues) {
     val context = LocalContext.current
@@ -58,7 +58,6 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
     var scanning by remember { mutableStateOf(false) }
     var audios by remember { mutableStateOf<List<LocalAudio>>(emptyList()) }
 
-    // 鍚姩鏃朵粠瀛樺偍鎭㈠涓婃鎵弿缁撴灉
     LaunchedEffect(Unit) {
         audios = withContext(Dispatchers.IO) { LocalAudioStore.load(context) }
     }
@@ -98,7 +97,6 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 鎵弿鍖哄煙
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -106,17 +104,23 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
                 .background(cardColor)
                 .padding(16.dp),
         ) {
-            BasicText(text = "鎵弿", style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = titleColor))
+            BasicText(
+                text = "扫描",
+                style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = titleColor),
+            )
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    BasicText(text = "鐐瑰嚮浠ユ坊鍔犳湰鍦伴煶涔?, style = TextStyle(fontSize = 14.sp, color = bodyColor))
+                    BasicText(
+                        text = "点击以添加本地音乐",
+                        style = TextStyle(fontSize = 14.sp, color = bodyColor),
+                    )
                     Spacer(Modifier.height(4.dp))
                     BasicText(
-                        text = if (granted) "娌℃壘鍒版湰鍦伴煶涔愶紵鐐瑰嚮鎵弿璇曡瘯鈫? else "闇€鎺堜簣鏈湴鏂囦欢璁块棶鏉冮檺",
+                        text = if (granted) "没找到本地音乐？点击扫描试试→" else "需授予本地文件访问权限",
                         style = TextStyle(fontSize = 12.sp, color = hintColor),
                     )
                 }
@@ -138,13 +142,17 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
                     contentAlignment = Alignment.Center,
                 ) {
                     BasicText(
-                        text = if (scanning) "鎵弿涓? else "鎵弿",
-                        style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White),
+                        text = if (scanning) "扫描中" else "扫描",
+                        style = TextStyle(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White,
+                        ),
                     )
                 }
             }
         }
-        // 鍒楄〃鍖哄煙
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -158,10 +166,13 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BasicText(text = "鍒楄〃鏄剧ず", style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = titleColor))
+                BasicText(
+                    text = "列表显示",
+                    style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = titleColor),
+                )
                 Spacer(Modifier.weight(1f))
                 BasicText(
-                    text = if (audios.isEmpty()) "" else "鍏?${audios.size} 棣?,
+                    text = if (audios.isEmpty()) "" else "共 ${audios.size} 首",
                     style = TextStyle(fontSize = 12.sp, color = hintColor),
                 )
             }
@@ -169,7 +180,7 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
             if (audios.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     BasicText(
-                        text = if (scanning) "姝ｅ湪鎵弿鏈湴闊充箰鈥? else "灏氭棤鏈湴闊充箰锛岀偣鍑讳笂鏂规壂鎻忔寜閽坊鍔?,
+                        text = if (scanning) "正在扫描本地音乐…" else "尚无本地音乐，点击上方扫描按钮添加",
                         style = TextStyle(fontSize = 13.sp, color = hintColor),
                     )
                 }
@@ -209,11 +220,20 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
                             }
                             Spacer(Modifier.width(10.dp))
                             BasicText(
-                                text = if (isCurrent && playback.isPlaying) "鎾斁涓? else formatDuration(audio.durationMs),
-                                style = TextStyle(fontSize = 12.sp, color = if (isCurrent) accentColor else hintColor),
+                                text = if (isCurrent && playback.isPlaying) "播放中" else formatDuration(audio.durationMs),
+                                style = TextStyle(
+                                    fontSize = 12.sp,
+                                    color = if (isCurrent) accentColor else hintColor,
+                                ),
                             )
                         }
-                        Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp).height(0.6.dp).background(dividerColor))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp)
+                                .height(0.6.dp)
+                                .background(dividerColor),
+                        )
                     }
                 }
             }
