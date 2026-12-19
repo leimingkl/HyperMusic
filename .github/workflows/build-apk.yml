@@ -27,9 +27,7 @@ jobs:
           fi
           echo "using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          echo "--- available platform 37 / build-tools 37 ---"
-          "$SDKMANAGER" --list 2>/dev/null | grep -E "platforms;android-37|build-tools;37" | head -20 || true
-          "$SDKMANAGER" --install "platforms;android-37.1" "build-tools;37.0.0"
+          "$SDKMANAGER" --install "platforms;android-37.2" "build-tools;37.0.0"
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
