@@ -36,4 +36,8 @@ dependencies {
 
     implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.activity:activity-compose:1.13.1")
+
+    // 基础播放能力
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-common:1.5.1")
 }

@@ -1,11 +1,13 @@
 package com.miuixmusic.player.ui
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.miuixmusic.player.ui.components.MiniPlayer
 import com.miuixmusic.player.ui.screens.HomeScreen
 import com.miuixmusic.player.ui.screens.LocalMusicScreen
 import com.miuixmusic.player.ui.screens.MineScreen
@@ -25,7 +27,7 @@ private val bottomTabs = listOf(
 )
 
 /**
- * 应用主框架：仅底部导航栏 + 三个空白占位页面。
+ * 应用主框架：底部导航栏 + 迷你播放条 + 三个页面。
  */
 @Composable
 fun MainApp() {
@@ -33,14 +35,17 @@ fun MainApp() {
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                bottomTabs.forEachIndexed { index, tab ->
-                    NavigationBarItem(
-                        selected = selectedIndex == index,
-                        onClick = { selectedIndex = index },
-                        icon = tab.icon,
-                        label = tab.label,
-                    )
+            Column {
+                MiniPlayer()
+                NavigationBar {
+                    bottomTabs.forEachIndexed { index, tab ->
+                        NavigationBarItem(
+                            selected = selectedIndex == index,
+                            onClick = { selectedIndex = index },
+                            icon = tab.icon,
+                            label = tab.label,
+                        )
+                    }
                 }
             }
         },

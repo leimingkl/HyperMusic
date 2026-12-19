@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,28 +40,39 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.miuixmusic.player.data.LocalAudio
 import com.miuixmusic.player.data.LocalAudioScanner
+import com.miuixmusic.player.data.LocalAudioStore
+import com.miuixmusic.player.player.PlaybackController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 本地音乐页：扫描 + 列表显示 */
+/** 本地音乐页：扫描 + 结果持久化 + 点击播放 */
 @Composable
 fun LocalMusicScreen(innerPadding: PaddingValues) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val controller = remember { PlaybackController.get(context) }
+    val playback by controller.state.collectAsState()
 
     var granted by remember { mutableStateOf(LocalAudioScanner.hasPermission(context)) }
     var scanning by remember { mutableStateOf(false) }
-    var scanned by remember { mutableStateOf(false) }
     var audios by remember { mutableStateOf<List<LocalAudio>>(emptyList()) }
+
+    // 启动时从存储恢复上次扫描结果
+    LaunchedEffect(Unit) {
+        audios = withContext(Dispatchers.IO) { LocalAudioStore.load(context) }
+    }
 
     fun runScan() {
         scope.launch {
             scanning = true
-            val list = withContext(Dispatchers.IO) { LocalAudioScanner.scan(context) }
+            val list = withContext(Dispatchers.IO) {
+                val result = LocalAudioScanner.scan(context)
+                LocalAudioStore.save(context, result)
+                result
+            }
             audios = list
             scanning = false
-            scanned = true
         }
     }
 
@@ -73,9 +86,9 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
     val dark = isSystemInDarkTheme()
     val cardColor = if (dark) Color(0xFF242424) else Color(0xFFF3F5F7)
     val titleColor = if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
-    val bodyColor = if (dark) Color(0xFFB5B5B5) else Color(0xFF5A5A5A)
+    val bodyColor = if (dark) Color(0xFFB9B9B9) else Color(0xFF444444)
     val hintColor = if (dark) Color(0xFF8A8A8A) else Color(0xFF8C8C8C)
-    val dividerColor = if (dark) Color(0x1FFFFFFF) else Color(0x14000000)
+    val dividerColor = if (dark) Color(0x1FFFFFFF) else Color(0x12000000)
     val accentColor = if (dark) Color(0xFF3ED0AB) else Color(0xFF26A98B)
 
     Column(
@@ -85,7 +98,7 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 项目一：扫描
+        // 扫描区域
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -93,23 +106,17 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
                 .background(cardColor)
                 .padding(16.dp),
         ) {
-            BasicText(
-                text = "扫描",
-                style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = titleColor),
-            )
+            BasicText(text = "扫描", style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = titleColor))
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    BasicText(
-                        text = "点击以添加本地音乐",
-                        style = TextStyle(fontSize = 14.sp, color = bodyColor),
-                    )
+                    BasicText(text = "点击以添加本地音乐", style = TextStyle(fontSize = 14.sp, color = bodyColor))
                     Spacer(Modifier.height(4.dp))
                     BasicText(
-                        text = "需授予本地文件访问权限",
+                        text = if (granted) "没找到本地音乐？点击扫描试试→" else "需授予本地文件访问权限",
                         style = TextStyle(fontSize = 12.sp, color = hintColor),
                     )
                 }
@@ -137,8 +144,7 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
                 }
             }
         }
-
-        // 项目二：列表显示
+        // 列表区域
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -152,27 +158,16 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BasicText(
-                    text = "列表显示",
-                    style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = titleColor),
-                )
+                BasicText(text = "列表显示", style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = titleColor))
                 Spacer(Modifier.weight(1f))
                 BasicText(
                     text = if (audios.isEmpty()) "" else "共 ${audios.size} 首",
                     style = TextStyle(fontSize = 12.sp, color = hintColor),
                 )
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.6.dp)
-                    .background(dividerColor),
-            )
+            Box(modifier = Modifier.fillMaxWidth().height(0.6.dp).background(dividerColor))
             if (audios.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center()) {
                     BasicText(
                         text = if (scanning) "正在扫描本地音乐…" else "尚无本地音乐，点击上方扫描按钮添加",
                         style = TextStyle(fontSize = 13.sp, color = hintColor),
@@ -181,10 +176,15 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(audios, key = { it.id }) { audio ->
+                        val isCurrent = playback.current?.id == audio.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(56.dp)
+                                .clickable {
+                                    val index = audios.indexOfFirst { it.id == audio.id }
+                                    if (index >= 0) controller.playAll(audios, index)
+                                }
                                 .padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -193,7 +193,11 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
                                     text = audio.title,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    style = TextStyle(fontSize = 14.sp, color = titleColor),
+                                    style = TextStyle(
+                                        fontSize = 14.sp,
+                                        color = if (isCurrent) accentColor else titleColor,
+                                        fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                                    ),
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 BasicText(
@@ -205,17 +209,11 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
                             }
                             Spacer(Modifier.width(10.dp))
                             BasicText(
-                                text = formatDuration(audio.durationMs),
-                                style = TextStyle(fontSize = 12.sp, color = hintColor),
+                                text = if (isCurrent && playback.isPlaying) "播放中" else formatDuration(audio.durationMs),
+                                style = TextStyle(fontSize = 12.sp, color = if (isCurrent) accentColor else hintColor),
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp)
-                                .height(0.6.dp)
-                                .background(dividerColor),
-                        )
+                        Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp).height(0.6.dp).background(dividerColor))
                     }
                 }
             }
