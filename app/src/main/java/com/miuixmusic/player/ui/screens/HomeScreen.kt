@@ -9,10 +9,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import top.yukonga.miuix.kmp.basic.Text
 
-/** 首页占位页 */
+/** 发现占位页 */
 @Composable
 fun HomeScreen(innerPadding: PaddingValues) {
-    PlaceholderPage(text = "首页", innerPadding = innerPadding)
+    PlaceholderPage(text = "发现", innerPadding = innerPadding)
 }
 
 /** 通用占位页 */

@@ -19,7 +19,7 @@ private data class BottomTab(
 )
 
 private val bottomTabs = listOf(
-    BottomTab("首页", AppIcons.Home),
+    BottomTab("发现", AppIcons.Home),
     BottomTab("本地音乐", AppIcons.LocalMusic),
     BottomTab("我的", AppIcons.Mine),
 )

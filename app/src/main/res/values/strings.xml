@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MiuixMusic</string>
-    <string name="tab_home">首页</string>
+    <string name="tab_home">发现</string>
     <string name="tab_local_music">本地音乐</string>
     <string name="tab_mine">我的</string>
 </resources>
