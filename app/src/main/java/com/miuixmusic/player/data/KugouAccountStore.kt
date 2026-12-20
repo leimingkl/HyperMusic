@@ -3,10 +3,10 @@ package com.miuixmusic.player.data
 import android.content.Context
 
 /**
- * 酷狗概念版账号与签到状态的本地持久化。
+ * 酷狗账号与设备指纹持久化。
  *
- * 保存设备标识、登录 token、VIP 到期时间与最近一次签到结果，
- * 便于启动时判断是否需要自动签到。
+ * 设备指纹对齐 md3Music device.rs：guid / mid / dfid / dev 首次生成后长期复用，
+ * 任一字段缺失则整体重建，避免同一账号在不同字段间拼凑出半新半旧的设备身份。
  */
 object KugouAccountStore {
 
@@ -18,14 +18,21 @@ object KugouAccountStore {
     private const val KEY_TOKEN = "token"
     private const val KEY_USERID = "userid"
     private const val KEY_VIP_END = "vip_end"
+    private const val KEY_NICKNAME = "nickname"
     private const val KEY_CHECKIN_DATE = "checkin_date"
     private const val KEY_CHECKIN_SUMMARY = "checkin_summary"
     private const val KEY_CHECKIN_AT = "checkin_at"
+    private const val KEY_SIGNED_DAYS_PREFIX = "signed_days_"
+
+    private const val MAX_SIGNED_DAYS = 60
 
     fun device(context: Context): KugouApi.Device {
         val prefs = prefs(context)
-        val guid = prefs.getString(KEY_GUID, null)
-        if (guid.isNullOrBlank()) {
+        val guid = prefs.getString(KEY_GUID, null).orEmpty()
+        val mid = prefs.getString(KEY_MID, null).orEmpty()
+        val dfid = prefs.getString(KEY_DFID, null).orEmpty()
+        val dev = prefs.getString(KEY_DEV, null).orEmpty()
+        if (guid.isEmpty() || mid.isEmpty() || dfid.isEmpty() || dev.isEmpty()) {
             val created = KugouApi.Device.create()
             prefs.edit()
                 .putString(KEY_GUID, created.guid)
@@ -35,17 +42,14 @@ object KugouAccountStore {
                 .apply()
             return created
         }
-        return KugouApi.Device(
-            guid = guid,
-            mid = prefs.getString(KEY_MID, null) ?: KugouApi.Device.create().mid,
-            dfid = prefs.getString(KEY_DFID, null) ?: KugouApi.Device.create().dfid,
-            dev = prefs.getString(KEY_DEV, null) ?: KugouApi.Device.create().dev,
-        )
+        return KugouApi.Device(guid = guid, mid = mid, dfid = dfid, dev = dev)
     }
 
-    fun token(context: Context): String? = prefs(context).getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() }
+    fun token(context: Context): String? =
+        prefs(context).getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() }
 
-    fun userid(context: Context): String? = prefs(context).getString(KEY_USERID, null)?.takeIf { it.isNotBlank() }
+    fun userid(context: Context): String? =
+        prefs(context).getString(KEY_USERID, null)?.takeIf { it.isNotBlank() }
 
     fun isLoggedIn(context: Context): Boolean = token(context) != null && userid(context) != null
 
@@ -58,16 +62,25 @@ object KugouAccountStore {
             .remove(KEY_TOKEN)
             .remove(KEY_USERID)
             .remove(KEY_VIP_END)
+            .remove(KEY_NICKNAME)
             .remove(KEY_CHECKIN_DATE)
             .remove(KEY_CHECKIN_SUMMARY)
             .remove(KEY_CHECKIN_AT)
             .apply()
     }
 
-    fun vipEnd(context: Context): String? = prefs(context).getString(KEY_VIP_END, null)?.takeIf { it.isNotBlank() }
+    fun vipEnd(context: Context): String? =
+        prefs(context).getString(KEY_VIP_END, null)?.takeIf { it.isNotBlank() }
 
     fun saveVipEnd(context: Context, value: String?) {
         prefs(context).edit().putString(KEY_VIP_END, value ?: "").apply()
+    }
+
+    fun nickname(context: Context): String? =
+        prefs(context).getString(KEY_NICKNAME, null)?.takeIf { it.isNotBlank() }
+
+    fun saveNickname(context: Context, value: String?) {
+        prefs(context).edit().putString(KEY_NICKNAME, value ?: "").apply()
     }
 
     fun lastCheckinDate(context: Context): String? =
@@ -76,7 +89,25 @@ object KugouAccountStore {
     fun lastCheckinSummary(context: Context): String? =
         prefs(context).getString(KEY_CHECKIN_SUMMARY, null)?.takeIf { it.isNotBlank() }
 
+    /** 按账号记录已签到日期（对齐 md3Music settings_signed_days_$userid） */
+    fun isSignedOn(context: Context, date: String): Boolean {
+        val uid = userid(context) ?: return false
+        return signedDays(context, uid).contains(date)
+    }
+
+    fun signedDays(context: Context, userid: String): Set<String> {
+        val raw = prefs(context).getString(KEY_SIGNED_DAYS_PREFIX + userid, null) ?: return emptySet()
+        return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun markSigned(context: Context, date: String) {
+        val uid = userid(context) ?: return
+        val days = (signedDays(context, uid) + date).sorted().takeLast(MAX_SIGNED_DAYS)
+        prefs(context).edit().putString(KEY_SIGNED_DAYS_PREFIX + uid, days.joinToString(",")).apply()
+    }
+
     fun saveCheckinResult(context: Context, date: String, summary: String) {
+        markSigned(context, date)
         prefs(context).edit()
             .putString(KEY_CHECKIN_DATE, date)
             .putString(KEY_CHECKIN_SUMMARY, summary)

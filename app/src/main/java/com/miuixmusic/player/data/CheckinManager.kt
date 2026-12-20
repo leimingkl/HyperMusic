@@ -1,27 +1,37 @@
 package com.miuixmusic.player.data
 
 import android.content.Context
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import java.time.LocalDate
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
- * 概念版每日自动签到（听歌 + 看广告领 VIP）。
+ * 概念版每日签到，链路对齐 md3Music（lib/providers/kugou_provider.dart + kugou_api_server/rust/src/modules/youth.rs）。
  *
- * 流程参考 KGM-AUTO-CHECKIN：
- * 1. 听歌签到 /youth/v2/report/listen_song
- * 2. 最多 8 次领取 /youth/v1/ad/play_report，间隔 30 秒，30002 表示当日次数用完
- * 3. 查询 union vip 到期时间
+ * 流程：
+ * 1. 取服务器时间 /server_now，得到 receive_day（yyyy-MM-dd）
+ * 2. 领取畅听 VIP：POST /youth/v1/recharge/receive_vip_listen_song（source_id=90139, receive_day）
+ * 3. 升级概念版：POST /youth/v1/listen_song/upgrade_vip_reward（kugouid, ad_type=1）
+ * 4. 刷新概念版会员到期时间
+ *
+ * 与 KGM-AUTO-CHECKIN 的差异：不再走听歌上报 + 广告循环领取，改为官方两个领取接口，一次一领，重复调用的错误码按“已领取”处理。
  */
 object CheckinManager {
 
-    private const val MAX_CLAIMS = 8
-    private const val CLAIM_INTERVAL_MS = 30_000L
+    /** 登录成功后延时自动签到（对齐 md3Music 的 kPostLoginSignInDelay） */
+    const val POST_LOGIN_DELAY_MS = 10_000L
+
     private const val CODE_OK = 0
-    private const val CODE_NO_TIMES = 30002
     private const val CODE_TOKEN_INVALID = 20018
     private const val CODE_RISK = 20006
+    private const val CODE_VERIFY = 20028
+    private const val CODE_ALREADY_CLAIMED = 131001
+
+    private val CLAIM_ALREADY_CODES = setOf(CODE_OK, CODE_ALREADY_CLAIMED)
+    private val UPGRADE_ALREADY_CODES = setOf(CODE_OK, 20030, CODE_ALREADY_CLAIMED, 297002)
+    private val UPGRADE_ALREADY_TEXTS = listOf("已升级", "已领取", "已是", "already")
 
     data class Result(
         val success: Boolean,
@@ -30,18 +40,22 @@ object CheckinManager {
         val vipEnd: String?,
     )
 
-    /** 今日是否已完成签到 */
-    fun checkedInToday(context: Context): Boolean {
-        val today = LocalDate.now().format(DateTimeFormatter.ISO_DATE)
-        return KugouAccountStore.lastCheckinDate(context) == today
-    }
+    /** 今天是否已完成签到（本地日历记录） */
+    fun checkedInToday(context: Context): Boolean = KugouAccountStore.isSignedOn(context, today())
 
-    /** 启动时自动签到：已登录且今天未签到才执行，静默进行 */
+    /** 启动时静默补齐签到 */
     suspend fun autoCheckinIfNeeded(context: Context) {
         val appContext = context.applicationContext
         if (!KugouAccountStore.isLoggedIn(appContext)) return
         if (checkedInToday(appContext)) return
         run(appContext)
+    }
+
+    /** 登录成功后的延时签到，避免与登录态写入竞争 */
+    suspend fun scheduleAfterLogin(context: Context) {
+        val appContext = context.applicationContext
+        delay(POST_LOGIN_DELAY_MS)
+        autoCheckinIfNeeded(appContext)
     }
 
     suspend fun run(context: Context, onProgress: (String) -> Unit = {}): Result {
@@ -52,57 +66,91 @@ object CheckinManager {
         }
         val device = KugouAccountStore.device(context)
 
-        onProgress("正在听歌签到")
-        val listenCode = KugouApi.listenSong(device, userid, token)
-        if (listenCode == CODE_TOKEN_INVALID) {
-            return Result(false, 0, "登录凭据已失效，请重新登录", null)
+        onProgress("获取服务器时间")
+        val serverTs = KugouApi.serverNow(device, userid, token)
+        val timestamp = serverTs ?: (System.currentTimeMillis() / 1000L)
+        val receiveDay = formatDay(timestamp)
+
+        onProgress("领取畅听VIP")
+        val claim = KugouApi.dayVip(device, userid, token, receiveDay)
+            ?: return Result(false, 0, "领取失败：网络无响应", null)
+        val claimCode = errorCodeOf(claim)
+        if (claimCode == CODE_TOKEN_INVALID) {
+            return Result(false, 0, "登录凭证已失效，请重新登录", null)
         }
+        if (claimCode == CODE_VERIFY) {
+            return Result(false, 0, "需要完成滑块验证后才能领取，请到官方 App 完成验证", null)
+        }
+        if (claimCode == CODE_RISK) {
+            return Result(false, 0, "触发风控限制，请稍后再试", null)
+        }
+        val claimOk = statusOk(claim) || claimCode in CLAIM_ALREADY_CODES
+
+        onProgress("升级概念版VIP")
+        val upgrade = KugouApi.dayVipUpgrade(device, userid, token)
+        val upgradeCode = errorCodeOf(upgrade)
+        val upgradeOk = upgrade != null && (
+            statusOk(upgrade) ||
+                upgradeCode in UPGRADE_ALREADY_CODES ||
+                UPGRADE_ALREADY_TEXTS.any { text ->
+                    messageOf(upgrade).contains(text, ignoreCase = true)
+                }
+            )
 
         var claimed = 0
-        var stopReason = ""
-        // 听歌签到失败也继续尝试领取，尽力拿今日额度
-        for (index in 1..MAX_CLAIMS) {
-            onProgress("正在领取第 $index/$MAX_CLAIMS 次 VIP")
-            val code = KugouApi.claimVip(device, userid, token)
-            when {
-                code == CODE_OK -> {
-                    claimed += 1
-                    if (index < MAX_CLAIMS) delay(CLAIM_INTERVAL_MS)
-                }
-                code == CODE_NO_TIMES -> {
-                    stopReason = "今日领取次数已用完"
-                    break
-                }
-                code == CODE_TOKEN_INVALID -> {
-                    stopReason = "登录凭据已失效，请重新登录"
-                    break
-                }
-                code == CODE_RISK -> {
-                    stopReason = "触发风控限制，请稍后再试"
-                    break
-                }
-                else -> {
-                    stopReason = "领取失败（错误码 $code）"
-                    break
-                }
-            }
-        }
+        if (claimOk) claimed += 1
+        if (upgradeOk) claimed += 1
 
         val vipEnd = KugouApi.unionVipEnd(device, userid, token)
         if (vipEnd != null) KugouAccountStore.saveVipEnd(context, vipEnd)
 
         val message = buildString {
-            append("听歌签到")
-            append(if (listenCode == CODE_OK) "成功" else "失败（错误码 $listenCode）")
-            append("，领取 $claimed 次 VIP")
-            if (stopReason.isNotBlank()) append("，$stopReason")
+            if (claimOk && upgradeOk) {
+                append("签到完成：畅听VIP已领取，概念版已升级")
+            } else if (claimOk) {
+                append("畅听VIP已领取，但升级概念版失败")
+                val reason = messageOf(upgrade).ifBlank { "错误码 $upgradeCode" }
+                append("：").append(reason)
+            } else if (upgradeOk) {
+                append("畅听VIP领取失败")
+                val reason = messageOf(claim).ifBlank { "错误码 $claimCode" }
+                append("（").append(reason).append("），概念版已升级")
+            } else {
+                append("签到失败")
+                val claimReason = messageOf(claim).ifBlank { "错误码 $claimCode" }
+                append("：").append(claimReason)
+                if (upgrade != null) {
+                    append("；升级失败：").append(messageOf(upgrade).ifBlank { "错误码 $upgradeCode" })
+                }
+            }
         }
-        val today = LocalDate.now().format(DateTimeFormatter.ISO_DATE)
-        val success = claimed > 0 || listenCode == CODE_OK
-        if (success || claimed > 0) {
-            KugouAccountStore.saveCheckinResult(context, today, message)
+
+        val success = claimOk && upgradeOk
+        if (success) {
+            KugouAccountStore.saveCheckinResult(context, receiveDay, message)
         }
         onProgress(message)
         return Result(success, claimed, message, vipEnd)
+    }
+
+    private fun today(): String = formatDay(System.currentTimeMillis() / 1000L)
+
+    private fun formatDay(seconds: Long): String {
+        val date = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault()).toLocalDate()
+        return date.format(DateTimeFormatter.ISO_DATE)
+    }
+
+    private fun statusOk(json: JSONObject?): Boolean = json?.optInt("status", 0) == 1
+
+    private fun errorCodeOf(json: JSONObject?): Int = json?.optInt("error_code", -1) ?: -1
+
+    private fun messageOf(json: JSONObject?): String {
+        if (json == null) return ""
+        val candidates = listOf("error_msg", "msg", "message")
+        for (key in candidates) {
+            val value = json.optString(key)
+            if (value.isNotBlank()) return value
+        }
+        return ""
     }
 }
