@@ -1,40 +1,100 @@
 package com.miuixmusic.player.data
 
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.KeyFactory
 import java.security.MessageDigest
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.X509EncodedKeySpec
 import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
- * 酷狗概念版接口直连封装。
+ * 酷狗概念版接口封装，签名与请求结构对齐 md3Music（kugou_api_server/rust）。
  *
- * 签名与参数规则参考 KGM-AUTO-CHECKIN（qfmc7040）与 md3Music 的请求层：
- * - 默认参数：dfid / mid / uuid / appid / clientver / clienttime，登录后追加 token、userid
- * - web 签名（扫码登录）：MD5(盐 + 按 key 排序的 k=v 拼接 + body + 盐)
- * - android 签名（签到等）：同上，盐取概念版 lite 盐
+ * 对齐要点：
+ * - 默认参数：dfid / mid / uuid="-" / appid=3116 / clientver=11440 / clienttime，登录后追加 token、userid
+ * - Android 签名：MD5(ROUTE + 按 key 排序的 k=v 拼接 + 请求体 + ROUTE)，ROUTE = LnT6...
+ * - Web 签名（扫码登录）：MD5(ROUTE_WEB + 排序拼接 + 请求体 + ROUTE_WEB)
+ * - 请求头：User-Agent / dfid / mid / clienttime / kg-rc / kg-thash / kg-rec / kg-rf / Cookie
+ * - 设备指纹：guid 由 8 段随机 hex 拼接，mid = hex(md5(guid)) 的十进制大整数
  */
 object KugouApi {
 
-    private const val SALT_LITE = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA"
-    private const val SALT_WEB = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
-    private const val APPID = "3116"
-    private const val CLIENTVER = "11440"
-    private const val SRCAPPID = "2919"
-    private const val UA_DEFAULT = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"
-    private const val UA_REPORT = "Android13-1070-10566-201-0-ReportPlaySongToServerProtocol-wifi"
+    const val ROUTE = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA"
+    const val ROUTE_WEB = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
+    const val APPID = "3116"
+    const val CLIENTVER = "11440"
+    const val SRCAPPID = "2919"
+    const val UA_DEFAULT = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"
+    const val UA_REPORT = "Android13-1070-10566-201-0-ReportPlaySongToServerProtocol-wifi"
 
-    private const val HOST_GATEWAY = "https://gateway.kugou.com"
-    private const val HOST_LOGIN = "https://login-user.kugou.com"
-    private const val HOST_VIP = "https://kugouvip.kugou.com"
-    private const val AD_ID = 12307537187L
-    private const val MIX_SONG_ID = 666075191L
+    const val HOST_GATEWAY = "https://gateway.kugou.com"
+    const val HOST_LOGIN = "https://login-user.kugou.com"
+    const val HOST_VIP = "https://kugouvip.kugou.com"
+    const val ROUTER_USER_CENTER = "usercenter.kugou.com"
 
-    /** 设备标识，一次生成、长期复用，保证账号环境稳定 */
+    // ==================== 登录链路常量（对齐 rust login.rs / misc.rs） ====================
+
+    /** login.rs: /v7/login_by_verifycode 上游主机 */
+    private const val HOST_LOGIN_SERVICE = "https://loginserviceretry.kugou.com"
+
+    /** misc.rs: /v7/send_mobile_code 上游主机（官方仅开放 HTTP，需网络安全配置放行） */
+    private const val HOST_LOGIN_USER = "http://login.user.kugou.com"
+    private const val HOST_LOGIN_USER_HTTPS = "https://login.user.kugou.com"
+
+    /** login.rs: 手机号登录 / openplat 登录的固定 UA */
+    private const val UA_LOGIN = "Android16-1070-11440-130-0-LOGIN-wifi"
+
+    /** login.rs: 登录请求体固定 gitversion */
+    private const val GIT_VERSION = "5f0b7c4"
+
+    /** login.rs: t2 中的固定产品标识段 */
+    private const val LITE_DEV_FLAG = "0f607264fc6318a92b9e13c65db7cd3c"
+
+    private const val LITE_T2_KEY = "fd14b35e3f81af3817a20ae7adae7020"
+    private const val LITE_T2_IV = "17a20ae7adae7020"
+    private const val LITE_T1_KEY = "5e4ef500e9597fe004bd09a46d8add98"
+    private const val LITE_T1_IV = "04bd09a46d8add98"
+
+    /** login.rs: 微信 Lite 开放平台凭据 */
+    private const val WX_LITE_APPID = "wx72b795aca60ad321"
+    private const val WX_LITE_SECRET = "33e486041e5e25729a4e3d2da7502f9a"
+
+    /** login.rs: QQ Lite 开放平台应用 ID 与 APK 签名 MD5 */
+    private const val QQ_LITE_APPID = "101706348"
+    private const val QQ_APK_SIG_MD5 = "fe4a24d80fcf253a00676a808f62c2c6"
+    private const val QQ_PTLOGIN_REFERER = "https://xui.ptlogin2.qq.com/"
+    private const val QQ_UA =
+        "Mozilla/5.0 (Linux; Android 11; MEIZU 18 Pro Build/RKQ1.201217.002; wv) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/89.0.4389.72 " +
+            "Mobile Safari/537.36"
+
+    private const val HEX_UPPER = "0123456789ABCDEF"
+
+    /** md3Music youth.rs: /youth/day/vip 固定 source_id */
+    const val SOURCE_ID = "90139"
+    const val AD_TYPE = "1"
+    const val MIX_SONG_ID = 666075191L
+    const val AD_ID = 12307537187L
+
+    private const val KG_THASH = "5d816a0"
+    private const val KG_RF = "B9EDA08A64250DEFFBCADDEE00F8F25F"
+
+    /** md3Music crypto.rs: PUBLIC_LITE_RAS_KEY，/v3/get_my_info 的 p 字段使用 */
+    private const val PUBLIC_LITE_RSA_KEY =
+        "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDECi0Np2UR87scwrvTr72L6oO01rBbbBPriSDFPxr3Z5syug0O24QyQO8bg27+0+4kBzTBTBOZ/WWU0WryL1JSXRTXLgFVxtzIY41Pe7lPOgsfTCn5kZcvKhYKJesKnnJDNr5/abvTGf+rHG3YRwsCHcQ08/q6ifSioBszvb3QiwIDAQAB"
+
+    /** 设备指纹，一次生成、长期复用 */
     data class Device(
         val guid: String,
         val mid: String,
@@ -43,17 +103,37 @@ object KugouApi {
     ) {
         companion object {
             fun create(): Device {
-                val guid = UUID.randomUUID().toString()
+                val guid = buildGuid()
                 val random = ThreadLocalRandom.current()
-                val dev = (1..10)
-                    .map { ('A' + random.nextInt(26)).toString() }
-                    .joinToString("")
+                val dev = buildString {
+                    repeat(10) { append((65 + random.nextInt(26)).toChar()) }
+                }
                 return Device(
                     guid = guid,
-                    mid = md5(guid),
+                    mid = guidToMid(guid),
                     dfid = md5(UUID.randomUUID().toString()),
                     dev = dev,
                 )
+            }
+
+            /** md3Music util.rs get_guid(): p0p1-p2-p3-p4-p5p6p7 */
+            private fun buildGuid(): String {
+                val parts = List(8) { randomGuidPart() }
+                return "${parts[0]}${parts[1]}-${parts[2]}-${parts[3]}-${parts[4]}-" +
+                    "${parts[5]}${parts[6]}${parts[7]}"
+            }
+
+            /** ((65536 * (1 + random)) | 0).toString(16).substring(1) */
+            private fun randomGuidPart(): String {
+                val v = (65536.0 * (1.0 + ThreadLocalRandom.current().nextDouble())).toInt()
+                val hex = Integer.toHexString(v)
+                return if (hex.length > 1) hex.substring(1) else hex
+            }
+
+            /** md3Music calculate_mid: md5(guid) 的十六进制转十进制字符串 */
+            private fun guidToMid(guid: String): String {
+                val digest = MessageDigest.getInstance("MD5").digest(guid.toByteArray(Charsets.UTF_8))
+                return BigInteger(1, digest).toString()
             }
         }
     }
@@ -61,18 +141,34 @@ object KugouApi {
     /** 扫码登录二维码 */
     data class QrCode(val key: String, val imageDataUrl: String?)
 
-    /** 扫码轮询结果：status 0 过期 / 1 待扫描 / 2 待确认 / 4 登录成功 */
+    /** 扫码状态 */
     data class QrStatus(val status: Int, val token: String?, val userid: String?)
 
+    // ==================== 登录 ====================
+
     suspend fun createQrCode(device: Device): QrCode? = withContext(Dispatchers.IO) {
-        val params = baseParams(device)
-        params["appid"] = "1001"
-        params["type"] = "1"
-        params["plat"] = "4"
-        params["qrcode_txt"] = "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1001&"
-        params["srcappid"] = SRCAPPID
-        params["signature"] = signature(params, SALT_WEB, "")
-        val json = httpGet("$HOST_LOGIN/v2/qrcode", params, device, UA_DEFAULT) ?: return@withContext null
+        val params = mutableMapOf(
+            "dfid" to device.dfid,
+            "mid" to device.mid,
+            "uuid" to "-",
+            "appid" to "1001",
+            "clientver" to CLIENTVER,
+            "clienttime" to nowSeconds().toString(),
+            "type" to "1",
+            "plat" to "4",
+            "qrcode_txt" to "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1001&",
+            "srcappid" to SRCAPPID,
+        )
+        params["signature"] = signature(params, ROUTE_WEB, "")
+        val json = send(
+            method = "GET",
+            url = "$HOST_LOGIN/v2/qrcode",
+            params = params,
+            body = null,
+            device = device,
+            userAgent = UA_DEFAULT,
+            signed = false,
+        ) ?: return@withContext null
         val data = json.optJSONObject("data") ?: return@withContext null
         val key = data.optString("qrcode")
         if (key.isBlank()) return@withContext null
@@ -80,15 +176,28 @@ object KugouApi {
     }
 
     suspend fun checkQrCode(device: Device, key: String): QrStatus? = withContext(Dispatchers.IO) {
-        val params = baseParams(device)
-        params["plat"] = "4"
-        params["appid"] = APPID
-        params["srcappid"] = SRCAPPID
-        params["qrcode"] = key
-        params["dev"] = device.dev
-        params["signature"] = signature(params, SALT_WEB, "")
-        val json = httpGet("$HOST_LOGIN/v2/get_userinfo_qrcode", params, device, UA_DEFAULT)
-            ?: return@withContext null
+        val params = mutableMapOf(
+            "dfid" to device.dfid,
+            "mid" to device.mid,
+            "uuid" to "-",
+            "appid" to APPID,
+            "clientver" to CLIENTVER,
+            "clienttime" to nowSeconds().toString(),
+            "plat" to "4",
+            "srcappid" to SRCAPPID,
+            "qrcode" to key,
+            "dev" to device.dev,
+        )
+        params["signature"] = signature(params, ROUTE_WEB, "")
+        val json = send(
+            method = "GET",
+            url = "$HOST_LOGIN/v2/get_userinfo_qrcode",
+            params = params,
+            body = null,
+            device = device,
+            userAgent = UA_DEFAULT,
+            signed = false,
+        ) ?: return@withContext null
         val data = json.optJSONObject("data") ?: return@withContext null
         QrStatus(
             status = data.optInt("status", -1),
@@ -97,58 +206,1019 @@ object KugouApi {
         )
     }
 
-    /** 听歌签到：POST /youth/v2/report/listen_song */
-    suspend fun listenSong(device: Device, userid: String, token: String): Int =
-        withContext(Dispatchers.IO) {
-            val params = authParams(device, userid, token)
-            params["clientver"] = "10566"
-            val body = JSONObject().put("mixsongid", MIX_SONG_ID)
-            post("$HOST_GATEWAY/youth/v2/report/listen_song", params, body, device, UA_REPORT)
-        }
+    // ==================== 四路登录：酷狗扫码 / 手机号验证码 / 微信扫码 / QQ 扫码 ====================
+    //
+    // 口径来源：md3Music lib/services/kugou_api/kugou_api_client.dart（方法）+
+    // lib/modules/login/login_page.dart（交互与状态码）+ kugou_api_server/rust/src/modules/login.rs、
+    // misc.rs（签名、AES/RSA、上游接口、secu_params）。
+    // 本段只负责"拿到 token/userid"；持久化仍由调用方走 KugouAccountStore.saveLogin，
+    // 登录后签到仍由 CheckinManager.scheduleAfterLogin 触发，下方签到链路一律不改。
 
-    /** 领取 VIP：POST /youth/v1/ad/play_report；30002 表示当日次数已用完 */
-    suspend fun claimVip(device: Device, userid: String, token: String): Int =
-        withContext(Dispatchers.IO) {
-            val params = authParams(device, userid, token)
-            val now = System.currentTimeMillis()
-            val body = JSONObject()
-                .put("ad_id", AD_ID)
-                .put("play_end", now)
-                .put("play_start", now - 30_000L)
-            post("$HOST_GATEWAY/youth/v1/ad/play_report", params, body, device, UA_DEFAULT)
-        }
-
-    /** 查询概念版 VIP 到期时间，失败返回 null */
-    suspend fun unionVipEnd(device: Device, userid: String, token: String): String? =
-        withContext(Dispatchers.IO) {
-            val params = authParams(device, userid, token)
-            params["busi_type"] = "concept"
-            params["signature"] = signature(params, SALT_LITE, "")
-            val json = httpGet("$HOST_VIP/v1/get_union_vip", params, device, UA_DEFAULT) ?: return@withContext null
-            val data = json.optJSONObject("data") ?: return@withContext null
-            sequenceOf("vip_end_time", "end_time", "vip_end", "expire_time")
-                .map { data.optString(it) }
-                .firstOrNull { it.isNotBlank() }
-        }
-
-    // ---- 内部实现 ----
-
-    private fun baseParams(device: Device): MutableMap<String, String> = mutableMapOf(
-        "dfid" to device.dfid,
-        "mid" to device.mid,
-        "uuid" to "-",
-        "appid" to APPID,
-        "clientver" to CLIENTVER,
-        "clienttime" to (System.currentTimeMillis() / 1000L).toString(),
+    /** 登录结果：ok=true 已拿到 token/userid；accounts 非空表示手机号绑定多账号需选择 */
+    data class LoginResult(
+        val ok: Boolean,
+        val token: String? = null,
+        val userid: String? = null,
+        val vipToken: String? = null,
+        val accounts: List<LoginAccount> = emptyList(),
+        val code: Int = 0,
+        val message: String? = null,
     )
 
-    private fun authParams(device: Device, userid: String, token: String): MutableMap<String, String> =
-        baseParams(device).apply {
-            put("token", token)
-            if (userid.isNotBlank() && userid != "0") put("userid", userid)
-        }
+    /** 手机号验证码登录的多账号候选（/v7/login_by_verifycode → data.user_list） */
+    data class LoginAccount(val userid: String, val nickname: String?, val avatar: String?)
 
-    /** 签名：MD5(盐 + 排序后的 k=v 串 + body + 盐) */
+    /** 扫码轮询状态 */
+    enum class ScanState { WAITING, SCANNED, EXPIRED, SUCCESS, BLOCKED, ERROR }
+
+    data class ScanResult(
+        val state: ScanState,
+        val login: LoginResult? = null,
+        val message: String? = null,
+    )
+
+    /** 微信扫码会话（/login/wx/create） */
+    data class WxQrSession(
+        val uuid: String,
+        val imageBase64: String?,
+        val confirmUrl: String,
+    )
+
+    /** QQ 扫码会话（/login/qq/qr/create）：轮询时字段必须原样回传 */
+    data class QqQrSession(
+        val qrcode: String,
+        val qrsig: String,
+        val ptqrtoken: String,
+        val ptLoginSig: String,
+        val ptOpenloginData: String,
+        val xloginUrl: String,
+        val cookie: String,
+    ) {
+        /** 对齐 rust QqSession::poll_cookie：缺 pt_login_sig 时补进 Cookie */
+        fun pollCookie(): String {
+            if (ptLoginSig.isBlank() || cookie.contains("pt_login_sig=")) return cookie
+            return if (cookie.isBlank()) "pt_login_sig=$ptLoginSig" else "$cookie; pt_login_sig=$ptLoginSig"
+        }
+    }
+
+    /** 手机号验证码发送：POST /v7/send_mobile_code（body businessid=5 / mobile / plat=3） */
+    suspend fun sendLoginCaptcha(device: Device, mobile: String): LoginResult = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("businessid", 5)
+            .put("mobile", mobile)
+            .put("plat", 3)
+            .toString()
+        val cookie = cookieHeader(device, null, null)
+        var json: JSONObject? = null
+        for (host in listOf(HOST_LOGIN_USER_HTTPS, HOST_LOGIN_USER)) {
+            json = signedRequest("POST", "$host/v7/send_mobile_code", baseParams(device), body, device, UA_LOGIN, cookie = cookie)
+            if (json != null) break
+        }
+        val res = json ?: return@withContext LoginResult(ok = false, message = "验证码发送失败，请检查网络")
+        if (res.optInt("status", 0) == 1) {
+            LoginResult(ok = true, message = "验证码已发送")
+        } else {
+            LoginResult(ok = false, code = res.optInt("error_code", 0), message = errorMessage(res, "验证码发送失败"))
+        }
+    }
+
+    /**
+     * 手机号 + 验证码登录：POST /v7/login_by_verifycode（上游 host 见 HOST_LOGIN_SERVICE）。
+     * body 关键字段：plat=1 / support_multi=1 / t1 / t2 / clienttime_ms / mobile(脱敏) / key / pk / params(AES) / dfid / dev。
+     * 一个手机号绑定多个账号时返回 accounts，需携带选中 userid 再调一次。
+     */
+    suspend fun loginByCellphone(
+        device: Device,
+        mobile: String,
+        code: String,
+        userid: String? = null,
+    ): LoginResult = withContext(Dispatchers.IO) {
+        val dateMs = System.currentTimeMillis()
+        val encrypted = aesRandomHex(JSONObject().put("mobile", mobile).put("code", code).toString())
+            ?: return@withContext LoginResult(ok = false, message = "本地加密失败")
+        val body = JSONObject()
+            .put("plat", 1)
+            .put("support_multi", 1)
+            .put("t1", liteT1("|$dateMs"))
+            .put("t2", liteT2("${device.guid}|$LITE_DEV_FLAG||${device.dev}|$dateMs"))
+            .put("clienttime_ms", dateMs)
+            .put("mobile", maskMobile(mobile))
+            .put("key", signParamsKey(dateMs.toString()))
+            .put("pk", rsaPk(dateMs, encrypted.second))
+            .put("params", encrypted.first)
+            .apply { if (!userid.isNullOrBlank()) put("userid", userid) }
+            .put("dfid", device.dfid)
+            .put("dev", device.dev)
+            .put("gitversion", GIT_VERSION)
+            .toString()
+        val params = baseParams(device).apply { put("clienttime", (dateMs / 1000L).toString()) }
+        val json = signedRequest(
+            url = "$HOST_LOGIN_SERVICE/v7/login_by_verifycode",
+            method = "POST",
+            params = params,
+            body = body,
+            device = device,
+            userAgent = UA_LOGIN,
+            extraHeaders = mapOf("support-calm" to "1"),
+            cookie = cookieHeader(device, null, null),
+        ) ?: return@withContext LoginResult(ok = false, message = "登录请求失败，请检查网络")
+        parseLoginJson(json, encrypted.second)
+    }
+
+    /** 酷狗扫码状态轮询：复用既有 /v2/get_userinfo_qrcode（status 4 成功 / 2 已扫码 / 0·800 过期） */
+    suspend fun pollKugouQrCode(device: Device, key: String): ScanResult {
+        val status = checkQrCode(device, key) ?: return ScanResult(ScanState.ERROR, message = "网络异常")
+        return when (status.status) {
+            4 -> {
+                val token = status.token
+                val uid = status.userid
+                if (token.isNullOrBlank() || uid.isNullOrBlank()) {
+                    ScanResult(ScanState.ERROR, message = "登录凭证缺失，请重试")
+                } else {
+                    ScanResult(ScanState.SUCCESS, login = LoginResult(ok = true, token = token, userid = uid))
+                }
+            }
+            2, 803 -> ScanResult(ScanState.SCANNED, message = "已扫码，请在手机上确认")
+            0, 800 -> ScanResult(ScanState.EXPIRED, message = "二维码已失效，请刷新")
+            else -> ScanResult(ScanState.WAITING)
+        }
+    }
+
+    /**
+     * 微信扫码建码：/login/wx/create。
+     * 链路：cgi-bin/token → ticket(type=2) → signature=sha1(appid&noncestr&sdk_ticket&timestamp)
+     * → open.weixin.qq.com/connect/sdk/qrconnect 取 uuid 与二维码 base64。
+     */
+    suspend fun createWxQr(): WxQrSession? = withContext(Dispatchers.IO) {
+        val tokenUrl = "https://api.weixin.qq.com/cgi-bin/token?" + encodeQuery(
+            linkedMapOf(
+                "appid" to WX_LITE_APPID,
+                "secret" to WX_LITE_SECRET,
+                "grant_type" to "client_credential",
+            )
+        )
+        val accessToken = rawGetJson(tokenUrl)?.optString("access_token").orEmpty()
+        if (accessToken.isBlank()) return@withContext null
+        val ticketUrl = "https://api.weixin.qq.com/cgi-bin/ticket/getticket?" + encodeQuery(
+            linkedMapOf("access_token" to accessToken, "type" to "2")
+        )
+        val ticketJson = rawGetJson(ticketUrl) ?: return@withContext null
+        if (ticketJson.optInt("errcode", -1) != 0) return@withContext null
+        val ticket = ticketJson.optString("ticket")
+        if (ticket.isBlank()) return@withContext null
+        val timestamp = System.currentTimeMillis()
+        val nonce = md5(randomLower16())
+        val signatureValue = sha1Hex(
+            "appid=$WX_LITE_APPID&noncestr=$nonce&sdk_ticket=$ticket&timestamp=$timestamp"
+        )
+        val connectUrl = "https://open.weixin.qq.com/connect/sdk/qrconnect?" + encodeQuery(
+            linkedMapOf(
+                "appid" to WX_LITE_APPID,
+                "noncestr" to nonce,
+                "timestamp" to timestamp.toString(),
+                "scope" to "snsapi_userinfo",
+                "signature" to signatureValue,
+            )
+        )
+        val connectJson = rawGetJson(connectUrl) ?: return@withContext null
+        if (connectJson.optInt("errcode", -1) != 0) return@withContext null
+        // 对齐 rust handle_wx_create：uuid 在响应根级，qrcode 对象内是二维码数据
+        val qrcode = connectJson.optJSONObject("qrcode")
+        val uuid = connectJson.optString("uuid")
+            .ifBlank { qrcode?.optString("uuid").orEmpty() }
+        if (uuid.isBlank()) return@withContext null
+        WxQrSession(
+            uuid = uuid,
+            imageBase64 = qrcode?.optString("qrcodebase64")?.takeIf { it.isNotBlank() },
+            confirmUrl = "https://open.weixin.qq.com/connect/confirm?uuid=$uuid",
+        )
+    }
+
+    /**
+     * 微信扫码状态轮询：/login/wx/check。
+     * 408 等待 / 404 已扫码 / 403 取消 / 402 过期 / 405 成功（返回 wx_code）。
+     * 成功后 wx_code → api.weixin.qq.com/sns/oauth2/access_token 换 openid+access_token
+     * → /v6/login_by_openplat 换酷狗 token。
+     */
+    suspend fun checkWxQr(device: Device, uuid: String): ScanResult = withContext(Dispatchers.IO) {
+        val url = "https://long.open.weixin.qq.com/connect/l/qrconnect?f=json&uuid=" + encodeUriComponent(uuid)
+        val resp = rawRequest("GET", url, mapOf("User-Agent" to UA_DEFAULT))
+            ?: return@withContext ScanResult(ScanState.ERROR, message = "微信扫码服务不可用")
+        val json = runCatching { JSONObject(resp.text()) }.getOrNull()
+            ?: return@withContext ScanResult(ScanState.ERROR, message = "微信返回内容无法解析")
+        when (val errCode = json.optInt("wx_errcode", -1)) {
+            405 -> {
+                val wxCode = json.optString("wx_code")
+                if (wxCode.isBlank()) {
+                    ScanResult(ScanState.ERROR, message = "微信授权码缺失，请刷新重试")
+                } else {
+                    val login = loginByWxCode(device, wxCode)
+                    if (login.ok) ScanResult(ScanState.SUCCESS, login = login)
+                    else ScanResult(ScanState.ERROR, login = login, message = login.message)
+                }
+            }
+            408 -> ScanResult(ScanState.WAITING)
+            404 -> ScanResult(ScanState.SCANNED, message = "已扫码，请在手机上确认")
+            403 -> ScanResult(ScanState.ERROR, message = "已取消登录，请刷新二维码")
+            402 -> ScanResult(ScanState.EXPIRED, message = "二维码已失效，请刷新")
+            else -> ScanResult(ScanState.ERROR, message = "微信扫码失败（$errCode）")
+        }
+    }
+
+    /**
+     * QQ 扫码建码：/login/qq/qr/create。
+     * 链路：openmobile.qq.com/oauth2.0/m_authorize → 提取 xlogin → 合并 Cookie 取 pt_login_sig
+     * → xui.ptlogin2.qq.com/ssl/ptqrshow 取二维码图片与 qrsig → ptqrtoken=hash33(qrsig)。
+     * pt_openlogin_data = xlogin URL 的 query 原样 encodeURIComponent。
+     */
+    suspend fun createQqQr(): QqQrSession? = withContext(Dispatchers.IO) {
+        val time = nowSeconds()
+        val sign = md5("${QQ_APK_SIG_MD5}_$time")
+        val authParams = linkedMapOf(
+            "cancel_display" to "1",
+            "sdkp" to "a",
+            "display" to "mobile",
+            "format" to "json",
+            "sign" to sign,
+            "sdkv" to "3.5.11.lite",
+            "response_type" to "token",
+            "status_os" to "11",
+            "client_id" to QQ_LITE_APPID,
+            "switch" to "1",
+            "status_version" to "30",
+            "show_download_ui" to "true",
+            "pf" to "openmobile_android",
+            "scope" to "all",
+            "compat_v" to "1",
+            "status_machine" to "MEIZU 18 Pro",
+            "style" to "qr",
+            "time" to time.toString(),
+            "redirect_uri" to "auth://tauth.qq.com/",
+        )
+        val authResp = rawRequest(
+            "GET",
+            "https://openmobile.qq.com/oauth2.0/m_authorize?" + encodeQuery(authParams),
+            qqHeaders(QQ_PTLOGIN_REFERER),
+        ) ?: return@withContext null
+        val xloginUrl = extractXloginUrl(authResp.text()) ?: return@withContext null
+
+        val jar = LinkedHashSet<String>()
+        if (rawRequest("GET", xloginUrl, qqHeaders(QQ_PTLOGIN_REFERER), cookies = jar) == null) {
+            return@withContext null
+        }
+        val ptLoginSig = cookieValue(jar.toList(), "pt_login_sig").orEmpty()
+        val cookieText = jar.joinToString("; ")
+
+        val rand = ThreadLocalRandom.current().nextDouble()
+        val qrUrl = "https://xui.ptlogin2.qq.com/ssl/ptqrshow?s=8&e=0&appid=716027609&type=0" +
+            "&t=$rand&daid=381&pt_3rd_aid=$QQ_LITE_APPID"
+        val qrResp = rawRequest(
+            "GET",
+            qrUrl,
+            qqHeaders(xloginUrl, cookieText),
+            cookies = jar,
+        ) ?: return@withContext null
+        val qrsig = cookieValue(jar.toList(), "qrsig").orEmpty()
+        if (qrsig.isBlank()) return@withContext null
+
+        QqQrSession(
+            qrcode = Base64.encodeToString(qrResp.bytes, Base64.NO_WRAP),
+            qrsig = qrsig,
+            ptqrtoken = hash33(qrsig),
+            ptLoginSig = ptLoginSig,
+            ptOpenloginData = encodeUriComponent(xloginUrl.substringAfter('?', "")),
+            xloginUrl = xloginUrl,
+            cookie = jar.joinToString("; "),
+        )
+    }
+
+    /**
+     * QQ 扫码状态轮询：/login/qq/qr/check。
+     * ptuiCB 码：66 等待 / 67 已扫码 / 65 过期 / 0 成功（从 URL 或跳转中取 openid+access_token
+     * → /v6/login_by_openplat，partnerid=1、third_appid=101706348）。
+     */
+    suspend fun checkQqQr(device: Device, session: QqQrSession): ScanResult = withContext(Dispatchers.IO) {
+        if (session.qrsig.isBlank() || session.ptqrtoken.isBlank() || session.cookie.isBlank()) {
+            return@withContext ScanResult(
+                ScanState.EXPIRED,
+                message = "QQ 扫码会话已失效，请刷新二维码",
+            )
+        }
+        val rand = ThreadLocalRandom.current().nextDouble()
+        val pollUrl = buildString {
+            append("https://xui.ptlogin2.qq.com/ssl/ptqrlogin?u1=")
+            append(encodeUriComponent("http://connect.qq.com"))
+            append("&from_ui=1&type=1&ptlang=2052&ptqrtoken=")
+            append(session.ptqrtoken)
+            append("&daid=381&aid=716027609&pt_3rd_aid=")
+            append(QQ_LITE_APPID)
+            append("&pt_openlogin_data=")
+            append(session.ptOpenloginData)
+            append("&device=2&ptopt=1&pt_uistyle=35&jsver=v1.36.0&login_sig=")
+            append(encodeUriComponent(session.ptLoginSig))
+            append("&r=")
+            append(rand)
+        }
+        val cookie = session.pollCookie()
+        val referer = session.xloginUrl.ifBlank { QQ_PTLOGIN_REFERER }
+        val resp = rawRequest("GET", pollUrl, qqHeaders(referer, cookie), followRedirects = false)
+            ?: return@withContext ScanResult(ScanState.BLOCKED, message = "QQ 扫码服务暂时不可用，请稍后重试")
+        if (resp.code !in 200..299) {
+            return@withContext ScanResult(ScanState.BLOCKED, message = "QQ 扫码被限制（${resp.code}），请稍后重试")
+        }
+        val cb = parsePtuiCb(resp.text())
+            ?: return@withContext ScanResult(ScanState.ERROR, message = "QQ 返回内容无法解析，请刷新二维码")
+        when (cb.first) {
+            "66" -> ScanResult(ScanState.WAITING)
+            "67" -> ScanResult(ScanState.SCANNED, message = "已扫码，请在手机上确认")
+            "65" -> ScanResult(ScanState.EXPIRED, message = "二维码已失效，请刷新")
+            "0" -> {
+                val direct = extractOpenidToken(cb.second)
+                val openId: String?
+                val accessToken: String?
+                if (!direct.first.isNullOrBlank() && !direct.second.isNullOrBlank()) {
+                    openId = direct.first
+                    accessToken = direct.second
+                } else {
+                    val followed = followQqRedirect(cb.second, cookie, referer)
+                    openId = followed.first
+                    accessToken = followed.second
+                }
+                if (openId.isNullOrBlank() || accessToken.isNullOrBlank()) {
+                    ScanResult(ScanState.ERROR, message = "登录成功但未获取到 QQ 凭据，请重试")
+                } else {
+                    val login = openplatLogin(device, openId, accessToken, partnerid = 1, thirdAppid = QQ_LITE_APPID)
+                    if (login.ok) ScanResult(ScanState.SUCCESS, login = login)
+                    else ScanResult(ScanState.ERROR, login = login, message = login.message)
+                }
+            }
+            else -> ScanResult(
+                ScanState.BLOCKED,
+                message = cb.third.ifBlank { "QQ 登录失败（${cb.first}）" },
+            )
+        }
+    }
+
+    /** 微信 wx_code → 开放平台 access_token → 酷狗 openplat 登录（partnerid=36） */
+    private fun loginByWxCode(device: Device, wxCode: String): LoginResult {
+        val url = "https://api.weixin.qq.com/sns/oauth2/access_token?" + encodeQuery(
+            linkedMapOf(
+                "secret" to WX_LITE_SECRET,
+                "appid" to WX_LITE_APPID,
+                "code" to wxCode,
+                "grant_type" to "authorization_code",
+            )
+        )
+        val json = rawGetJson(url) ?: return LoginResult(ok = false, message = "微信授权校验失败")
+        val openId = json.optString("openid")
+        val accessToken = json.optString("access_token")
+        if (openId.isBlank() || accessToken.isBlank()) {
+            return LoginResult(
+                ok = false,
+                message = json.optString("errmsg").ifBlank { "微信授权已失效，请刷新二维码" },
+            )
+        }
+        return openplatLogin(device, openId, accessToken, partnerid = 36, thirdAppid = null)
+    }
+
+    /** POST /v6/login_by_openplat：微信与 QQ 扫码共用最后一步（t1/t2/t3 + AES params + RSA pk） */
+    private fun openplatLogin(
+        device: Device,
+        openId: String,
+        accessToken: String,
+        partnerid: Int,
+        thirdAppid: String?,
+    ): LoginResult {
+        val dateMs = System.currentTimeMillis()
+        val encrypted = aesRandomHex(JSONObject().put("access_token", accessToken).toString())
+            ?: return LoginResult(ok = false, message = "本地加密失败")
+        val body = JSONObject()
+            .put("dev", device.dev)
+            .put("force_login", 1)
+            .put("partnerid", partnerid)
+            .put("clienttime_ms", dateMs)
+            .put("t1", liteT1("|$dateMs"))
+            .put("t2", liteT2("${device.guid}|$LITE_DEV_FLAG||${device.dev}|$dateMs"))
+            .put("t3", "MCwwLDAsMCwwLDAsMCwwLDA=")
+            .apply { if (thirdAppid != null) put("third_appid", thirdAppid) }
+            .put("openid", openId)
+            .put("params", encrypted.first)
+            .put("pk", rsaPk(dateMs, encrypted.second))
+            .toString()
+        val params = baseParams(device).apply { put("clienttime", (dateMs / 1000L).toString()) }
+        val json = signedRequest(
+            method = "POST",
+            url = "$HOST_GATEWAY/v6/login_by_openplat",
+            params = params,
+            body = body,
+            device = device,
+            userAgent = UA_LOGIN,
+            extraHeaders = mapOf("x-router" to "login.user.kugou.com"),
+            cookie = cookieHeader(device, null, null),
+        ) ?: return LoginResult(ok = false, message = "登录请求失败，请检查网络")
+        return parseLoginJson(json, encrypted.second)
+    }
+
+    /** 解析登录响应：合并 secu_params、识别多账号列表、抽取 token/userid/vip_token */
+    private fun parseLoginJson(json: JSONObject, tempKey: String?): LoginResult {
+        val data = json.optJSONObject("data") ?: JSONObject()
+        mergeSecuParams(data, tempKey)
+        val token = data.optString("token").takeIf { it.isNotBlank() && it != "null" }
+        val uid = data.optString("userid").takeIf { it.isNotBlank() && it != "null" }
+        if (json.optInt("status", 0) == 1 && token != null && uid != null) {
+            return LoginResult(
+                ok = true,
+                token = token,
+                userid = uid,
+                vipToken = data.optString("vip_token").takeIf { it.isNotBlank() && it != "null" },
+            )
+        }
+        val accounts = parseLoginAccounts(data)
+        if (accounts.isNotEmpty()) {
+            return LoginResult(ok = false, accounts = accounts, message = "该手机号绑定多个账号，请选择要登录的账号")
+        }
+        val code = json.optInt("error_code", 0)
+        return LoginResult(ok = false, code = code, message = errorMessage(json, "登录失败"))
+    }
+
+    /** 对齐 rust apply_secu_params：解出 data.secu_params 后并入 data（object 合并 / string 记为 token） */
+    private fun mergeSecuParams(data: JSONObject, tempKey: String?) {
+        if (tempKey.isNullOrBlank()) return
+        val hex = data.optString("secu_params")
+        if (hex.isBlank()) return
+        val plain = aesDecryptHex(hex, tempKey)?.trim().orEmpty()
+        if (plain.isBlank()) return
+        runCatching {
+            if (plain.startsWith("{")) {
+                val obj = JSONObject(plain)
+                for (key in obj.keys()) data.put(key, obj.get(key))
+            } else {
+                data.put("token", plain.trim('"', '\''))
+            }
+        }
+    }
+
+    /** 多账号列表：兼容 info_list / user_list / userList / lists / list */
+    private fun parseLoginAccounts(data: JSONObject): List<LoginAccount> {
+        val raw = listOf("info_list", "user_list", "userList", "lists", "list")
+            .mapNotNull { data.optJSONArray(it) }
+            .firstOrNull() ?: return emptyList()
+        val result = mutableListOf<LoginAccount>()
+        for (i in 0 until raw.length()) {
+            val item = raw.optJSONObject(i) ?: continue
+            val uid = firstString(item, "userid", "userId", "id", "user_id")
+            if (uid.isBlank()) continue
+            result.add(
+                LoginAccount(
+                    userid = uid,
+                    nickname = firstString(item, "nickname", "user_name", "name").takeIf { it.isNotBlank() },
+                    avatar = firstString(item, "avatar", "pic", "img", "imgurl").takeIf { it.isNotBlank() },
+                )
+            )
+        }
+        return result
+    }
+
+    private fun firstString(json: JSONObject, vararg keys: String): String {
+        for (key in keys) {
+            val value = json.optString(key)
+            if (value.isNotBlank() && value != "null") return value
+        }
+        return ""
+    }
+
+    private fun errorMessage(json: JSONObject, fallback: String): String {
+        val code = json.optInt("error_code", 0)
+        val raw = json.optString("error_msg").ifBlank { json.optString("msg") }
+        val base = raw.ifBlank { fallback }
+        return when (code) {
+            20006 -> "$base（签名或风控校验未通过，请稍后重试）"
+            20028 -> "$base（需在官方客户端完成安全验证）"
+            20018 -> "$base（登录已过期，请重新登录）"
+            0 -> base
+            else -> "$base（$code）"
+        }
+    }
+
+    /** login.rs mask_mobile：前 2 位 + ***** + 第 11 位 */
+    private fun maskMobile(mobile: String): String {
+        if (mobile.length < 11) return mobile
+        return mobile.substring(0, 2) + "*****" + mobile[10]
+    }
+
+    /** 对齐 login.rs rsa_pk：RSA 加密 {"clienttime_ms","key"}，key 为本次 AES 随机 tempKey */
+    private fun rsaPk(dateMs: Long, tempKey: String): String =
+        rsaNoPaddingHexUpper(JSONObject().put("clienttime_ms", dateMs).put("key", tempKey).toString())
+
+    private fun signParamsKey(dateTime: String): String = md5(APPID + ROUTE + CLIENTVER + dateTime)
+
+    private fun liteT1(data: String): String = aesCbcHex(data, LITE_T1_KEY, LITE_T1_IV)
+
+    private fun liteT2(data: String): String = aesCbcHex(data, LITE_T2_KEY, LITE_T2_IV)
+
+    private fun aesCbcHex(plain: String, key: String, iv: String): String {
+        return try {
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(key.toByteArray(Charsets.UTF_8), "AES"),
+                IvParameterSpec(iv.toByteArray(Charsets.UTF_8)),
+            )
+            hexLower(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)))
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /** 对齐 crypto.rs crypto_aes_encrypt：随机 16 位 tempKey，key=md5(tempKey)、iv=key[16..32] */
+    private fun aesRandomHex(plain: String): Pair<String, String>? {
+        return try {
+            val tempKey = randomLower16()
+            val md5Key = md5(tempKey)
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(md5Key.toByteArray(Charsets.UTF_8), "AES"),
+                IvParameterSpec(md5Key.substring(16, 32).toByteArray(Charsets.UTF_8)),
+            )
+            hexLower(cipher.doFinal(plain.toByteArray(Charsets.UTF_8))) to tempKey
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun aesDecryptHex(hex: String, tempKey: String): String? {
+        return try {
+            val md5Key = md5(tempKey)
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                SecretKeySpec(md5Key.toByteArray(Charsets.UTF_8), "AES"),
+                IvParameterSpec(md5Key.substring(16, 32).toByteArray(Charsets.UTF_8)),
+            )
+            String(cipher.doFinal(hexToBytes(hex)), Charsets.UTF_8)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun hexLower(bytes: ByteArray): String {
+        val sb = StringBuilder(bytes.size * 2)
+        for (byte in bytes) {
+            val value = byte.toInt() and 0xFF
+            sb.append(HEX_UPPER[value shr 4].lowercaseChar()).append(HEX_UPPER[value and 0x0F].lowercaseChar())
+        }
+        return sb.toString()
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim()
+        val out = ByteArray(clean.length / 2)
+        for (i in out.indices) {
+            out[i] = ((Character.digit(clean[i * 2], 16) shl 4) or Character.digit(clean[i * 2 + 1], 16)).toByte()
+        }
+        return out
+    }
+
+    private fun randomLower16(): String {
+        val charset = "abcdefghijklmnopqrstuvwxyz0123456789"
+        val random = ThreadLocalRandom.current()
+        return buildString { repeat(16) { append(charset[random.nextInt(charset.length)]) } }
+    }
+
+    private fun sha1Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
+        return hexLower(digest)
+    }
+
+    /** JS encodeURIComponent 语义：保留 A-Za-z0-9-_.!~*'()，其余按 UTF-8 百分号编码 */
+    private fun encodeUriComponent(value: String): String {
+        val sb = StringBuilder()
+        for (byte in value.toByteArray(Charsets.UTF_8)) {
+            val code = byte.toInt() and 0xFF
+            val ch = code.toChar()
+            val keep = ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' ||
+                ch == '-' || ch == '_' || ch == '.' || ch == '!' || ch == '~' ||
+                ch == '*' || ch == '\'' || ch == '(' || ch == ')'
+            if (keep) {
+                sb.append(ch)
+            } else {
+                sb.append('%').append(HEX_UPPER[code shr 4]).append(HEX_UPPER[code and 0x0F])
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun encodeQuery(params: Map<String, String>): String =
+        params.entries.joinToString("&") { "${encodeUriComponent(it.key)}=${encodeUriComponent(it.value)}" }
+
+    /** 对齐 login.rs hash33：t = (t << 5) + t + char，取低 31 位 */
+    private fun hash33(input: String): String {
+        var hash = 0
+        for (ch in input.toCharArray()) {
+            hash = (hash shl 5) + hash + ch.code
+            hash = hash and 0x7FFFFFFF
+        }
+        return hash.toString()
+    }
+
+    private fun qqHeaders(referer: String, cookie: String? = null): MutableMap<String, String> {
+        val headers = mutableMapOf(
+            "User-Agent" to QQ_UA,
+            "Referer" to referer,
+        )
+        if (!cookie.isNullOrBlank()) headers["Cookie"] = cookie
+        return headers
+    }
+
+    private fun cookieValue(cookies: List<String>, name: String): String? {
+        for (line in cookies) {
+            for (part in line.split(';')) {
+                val trimmed = part.trim()
+                if (trimmed.startsWith("$name=")) return trimmed.substringAfter('=')
+            }
+        }
+        return null
+    }
+
+    /** 把响应 Set-Cookie 的键值并入会话 Cookie 串 */
+    private fun mergeCookies(jar: MutableSet<String>, cookies: List<String>) {
+        for (line in cookies) {
+            for (part in line.split(';')) {
+                val trimmed = part.trim()
+                if (trimmed.isEmpty() || trimmed.contains('=').not()) continue
+                val name = trimmed.substringBefore('=')
+                if (name.equals("Path", true) || name.equals("Domain", true) ||
+                    name.equals("Expires", true) || name.equals("Max-Age", true)
+                ) {
+                    continue
+                }
+                jar.removeAll { it.substringBefore('=') == name }
+                jar.add(trimmed)
+            }
+        }
+    }
+
+    /** 对齐 rust unescape_x_escapes：把 `\x3A` / `\u0026` 一类转义还原成真实字符 */
+    private fun unescapeJs(text: String): String {
+        if (!text.contains('\\')) return text
+        val sb = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == '\\' && i + 1 < text.length && (text[i + 1] == 'x' || text[i + 1] == 'X')) {
+                val hex = text.substring(i + 2, minOf(i + 4, text.length))
+                val code = hex.toIntOrNull(16)
+                if (code != null && hex.length == 2) {
+                    sb.append(code.toChar())
+                    i += 4
+                    continue
+                }
+            }
+            if (ch == '\\' && i + 1 < text.length && text[i + 1] == 'u') {
+                val hex = text.substring(i + 2, minOf(i + 6, text.length))
+                val code = hex.toIntOrNull(16)
+                if (code != null && hex.length == 4) {
+                    sb.append(code.toChar())
+                    i += 6
+                    continue
+                }
+            }
+            if (ch == '\\' && i + 1 < text.length && text[i + 1] == '/') {
+                sb.append('/')
+                i += 2
+                continue
+            }
+            sb.append(ch)
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun extractXloginUrl(text: String): String? {
+        val unescaped = unescapeJs(text)
+        val anchors = listOf(
+            "https://xui.ptlogin2.qq.com/cgi-bin/xlogin",
+            "https://xui.ptlogin2.qq.com/",
+            "https://ptlogin2.qq.com/",
+        )
+        for (anchor in anchors) {
+            val index = unescaped.indexOf(anchor)
+            if (index < 0) continue
+            var end = index
+            while (end < unescaped.length && unescaped[end] !in charArrayOf('"', '\'', ' ', '\\', '\n', '\r', ')')) {
+                end++
+            }
+            return unescaped.substring(index, end)
+        }
+        return null
+    }
+
+    private fun parsePtuiCb(text: String): Triple<String, String, String>? {
+        val start = text.indexOf("ptuiCB(")
+        if (start < 0) return null
+        val body = text.substring(start + "ptuiCB(".length).substringBeforeLast(')')
+        // 对齐 rust parse_ptui_cb：按单引号切分取奇数下标，要求 parts >= 5，
+        // 返回 (code, url, msg) = (parts[0], parts[2], parts[4])
+        val parts = body.split('\'').filterIndexed { index, _ -> index % 2 == 1 }
+        if (parts.size < 5) return null
+        return Triple(parts[0], parts[2], parts[4])
+    }
+
+    /** 从 URL query 或跳转地址里取 openid / access_token */
+    private fun extractOpenidToken(url: String): Pair<String?, String?> {
+        if (url.isBlank()) return null to null
+        // 对齐 rust extract_openid_token：有 ? 取其后，否则整串当 query 解析，且不做 URL 解码
+        val query = when (val index = url.indexOf('?')) {
+            -1 -> url
+            else -> url.substring(index + 1)
+        }
+        if (query.isBlank()) return null to null
+        val map = query.split('&').mapNotNull { piece ->
+            val index = piece.indexOf('=')
+            if (index <= 0) null else piece.substring(0, index) to piece.substring(index + 1)
+        }.toMap()
+        return map["openid"]?.takeIf { it.isNotBlank() } to
+            (map["access_token"] ?: map["accessToken"])?.takeIf { it.isNotBlank() }
+    }
+
+    /** 对齐 rust follow_qq_login_redirect：最多 10 跳，逐跳尝试抽取凭据 */
+    private fun followQqRedirect(startUrl: String, cookie: String, referer: String): Pair<String?, String?> {
+        if (startUrl.isBlank()) return null to null
+        var current = if (startUrl.startsWith("http")) startUrl else "https://$startUrl"
+        var hops = 0
+        while (hops < 10) {
+            hops++
+            val (openId, accessToken) = extractOpenidToken(current)
+            if (!openId.isNullOrBlank() && !accessToken.isNullOrBlank()) return openId to accessToken
+            val resp = rawRequest("GET", current, qqHeaders(referer, cookie), followRedirects = false)
+                ?: return null to null
+            val location = resp.location
+            if (resp.code in 300..399 && !location.isNullOrBlank()) {
+                current = if (location.startsWith("http")) location else "https://$location"
+            } else {
+                return extractOpenidToken(resp.text())
+            }
+        }
+        return null to null
+    }
+
+    private class RawResponse(
+        val code: Int,
+        val bytes: ByteArray,
+        val location: String?,
+    ) {
+        fun text(): String = String(bytes, Charsets.UTF_8)
+    }
+
+    /**
+     * 登录专用裸请求：可自定义 headers、Cookie、是否跟随跳转，并收集 Set-Cookie。
+     * 与 send() 分开，避免影响已对齐的签到链路。
+     */
+    private fun rawRequest(
+        method: String,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        body: String? = null,
+        followRedirects: Boolean = true,
+        cookies: MutableSet<String>? = null,
+    ): RawResponse? {
+        return try {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                instanceFollowRedirects = followRedirects
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                headers.forEach { (key, value) -> setRequestProperty(key, value) }
+            }
+            if (body != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val setCookies = conn.headerFields.orEmpty()
+                .filterKeys { key -> key?.equals("Set-Cookie", ignoreCase = true) == true }
+                .values
+                .flatten()
+            if (cookies != null) mergeCookies(cookies, setCookies)
+            val location = conn.getHeaderField("Location")
+            conn.disconnect()
+            RawResponse(code, bytes, location)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun rawGetJson(url: String): JSONObject? {
+        val resp = rawRequest("GET", url, mapOf("User-Agent" to UA_DEFAULT)) ?: return null
+        return runCatching { JSONObject(resp.text()) }.getOrNull()
+    }
+
+    /**
+     * Android 签名请求：默认参数 + kg-* 请求头 + KUGOU 签名（MD5(ROUTE + 排序参数 + body + ROUTE)）。
+     * 仅登录链路使用，签到链路仍走 send()。
+     */
+    private fun signedRequest(
+        method: String,
+        url: String,
+        params: MutableMap<String, String>,
+        body: String,
+        device: Device,
+        userAgent: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        cookie: String = "",
+    ): JSONObject? {
+        if (!params.containsKey("clienttime")) params["clienttime"] = nowSeconds().toString()
+        params["signature"] = signature(params, ROUTE, body)
+        val query = params.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
+        val target = if (query.isEmpty()) url else "$url?$query"
+        val headers = mutableMapOf(
+            "User-Agent" to userAgent,
+            "dfid" to device.dfid,
+            "mid" to device.mid,
+            "clienttime" to params["clienttime"].orEmpty(),
+            "kg-rc" to "1",
+            "kg-thash" to KG_THASH,
+            "kg-rec" to "1",
+            "kg-rf" to KG_RF,
+        )
+        if (cookie.isNotBlank()) headers["Cookie"] = cookie
+        headers.putAll(extraHeaders)
+        val resp = rawRequest(method, target, headers, body) ?: return null
+        return runCatching { JSONObject(resp.text()) }.getOrNull()
+    }
+
+    // ==================== 账号信息 ====================
+
+    /** md3Music server_now.rs → POST /v1/server_now，返回服务器秒级时间戳 */
+    suspend fun serverNow(device: Device, userid: String, token: String): Long? {
+        val clienttime = nowSeconds().toString()
+        val params = baseParams(device, userid, token).apply {
+            put("clienttime", clienttime)
+            put("plat", "3")
+        }
+        val body = JSONObject()
+            .put("token", token)
+            .put("userid", userid.toLongOrNull() ?: 0L)
+            .toString()
+        val json = send(
+            method = "POST",
+            url = "$HOST_GATEWAY/v1/server_now",
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+            xRouter = ROUTER_USER_CENTER,
+        ) ?: return null
+        val data = json.optJSONObject("data")
+        val ts = when {
+            data != null && data.has("timestamp") -> data.optLong("timestamp", 0L)
+            json.has("timestamp") -> json.optLong("timestamp", 0L)
+            data != null && data.has("server_time") -> data.optLong("server_time", 0L)
+            else -> 0L
+        }
+        return ts.takeIf { it > 0 }
+    }
+
+    /** md3Music user.rs handle_detail → POST /v3/get_my_info */
+    suspend fun userDetail(device: Device, userid: String, token: String): JSONObject? {
+        val clienttime = nowSeconds().toString()
+        val pkPlain = JSONObject()
+            .put("clienttime", clienttime)
+            .put("token", token)
+            .toString()
+        val p = rsaNoPaddingHexUpper(pkPlain)
+        val dm = JSONObject()
+            .put("visit_time", clienttime)
+            .put("usertype", 1)
+            .put("p", p)
+            .put("userid", userid.toLongOrNull() ?: 0L)
+        val body = JSONObject().put("plat", 1).put("dm", dm).toString()
+        val params = baseParams(device, userid, token).apply {
+            put("clienttime", clienttime)
+            put("plat", "1")
+        }
+        return send(
+            method = "POST",
+            url = "$HOST_GATEWAY/v3/get_my_info",
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+            xRouter = ROUTER_USER_CENTER,
+        )
+    }
+
+    /** 概念版会员到期时间（md3Music user.rs handle_vip_detail） */
+    suspend fun unionVipEnd(device: Device, userid: String, token: String): String? {
+        val params = baseParams(device, userid, token).apply { put("busi_type", "concept") }
+        val json = send(
+            method = "GET",
+            url = "$HOST_VIP/v1/get_union_vip",
+            params = params,
+            body = null,
+            device = device,
+            userid = userid,
+            token = token,
+        ) ?: return null
+        val data = json.optJSONObject("data") ?: return null
+        val keys = listOf("vip_end_time", "end_time", "vip_end", "expire_time")
+        for (key in keys) {
+            val value = data.optString(key)
+            if (value.isNotBlank()) return value
+        }
+        return null
+    }
+
+    // ==================== 每日签到（md3Music youth.rs） ====================
+
+    /**
+     * 领取畅听 VIP：POST /youth/v1/recharge/receive_vip_listen_song
+     * params: source_id=90139 & receive_day=yyyy-MM-dd，body: {"receive_day": "yyyy-MM-dd"}
+     */
+    suspend fun dayVip(
+        device: Device,
+        userid: String,
+        token: String,
+        receiveDay: String,
+    ): JSONObject? {
+        val params = baseParams(device, userid, token).apply {
+            put("source_id", SOURCE_ID)
+            put("receive_day", receiveDay)
+        }
+        val body = JSONObject().put("receive_day", receiveDay).toString()
+        return send(
+            method = "POST",
+            url = "$HOST_GATEWAY/youth/v1/recharge/receive_vip_listen_song",
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+        )
+    }
+
+    /**
+     * 畅听 VIP 升级概念版：POST /youth/v1/listen_song/upgrade_vip_reward
+     * params: kugouid=<userid> & ad_type=1
+     */
+    suspend fun dayVipUpgrade(device: Device, userid: String, token: String): JSONObject? {
+        val params = baseParams(device, userid, token).apply {
+            put("kugouid", userid)
+            put("ad_type", AD_TYPE)
+        }
+        return send(
+            method = "POST",
+            url = "$HOST_GATEWAY/youth/v1/listen_song/upgrade_vip_reward",
+            params = params,
+            body = null,
+            device = device,
+            userid = userid,
+            token = token,
+        )
+    }
+
+    /** 概念版 VIP 月度领取记录 */
+    suspend fun monthVipRecord(device: Device, userid: String, token: String): JSONObject? {
+        val params = baseParams(device, userid, token)
+        return send(
+            method = "GET",
+            url = "$HOST_GATEWAY/youth/month/vip/record",
+            params = params,
+            body = null,
+            device = device,
+            userid = userid,
+            token = token,
+        )
+    }
+
+    // ==================== 内部实现 ====================
+
+    private fun nowSeconds(): Long = System.currentTimeMillis() / 1000L
+
+    private fun baseParams(
+        device: Device,
+        userid: String? = null,
+        token: String? = null,
+    ): MutableMap<String, String> {
+        val map = mutableMapOf(
+            "dfid" to device.dfid,
+            "mid" to device.mid,
+            "uuid" to "-",
+            "appid" to APPID,
+            "clientver" to CLIENTVER,
+            "clienttime" to nowSeconds().toString(),
+        )
+        if (!token.isNullOrBlank()) map["token"] = token
+        if (!userid.isNullOrBlank() && userid != "0") map["userid"] = userid
+        return map
+    }
+
     private fun signature(params: Map<String, String>, salt: String, body: String): String {
         val plain = params.entries
             .sortedBy { it.key }
@@ -156,75 +1226,98 @@ object KugouApi {
         return md5(salt + plain + body + salt)
     }
 
-    private fun httpGet(
-        url: String,
-        params: MutableMap<String, String>,
-        device: Device,
-        userAgent: String,
-    ): JSONObject? {
-        val query = params.entries.joinToString("&") { "${it.key}=${encode(it.value)}" }
-        return try {
-            val conn = (URL("$url?$query").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 15_000
-                setRequestProperty("User-Agent", userAgent)
-                setRequestProperty("dfid", device.dfid)
-                setRequestProperty("mid", device.mid)
-                setRequestProperty("clienttime", params["clienttime"].orEmpty())
-            }
-            readJson(conn)
-        } catch (e: Exception) {
-            null
-        }
+    private fun cookieHeader(device: Device, userid: String?, token: String?): String {
+        val parts = mutableListOf("dfid=${device.dfid}", "KUGOU_API_MID=${device.mid}")
+        if (!token.isNullOrBlank()) parts.add("token=$token")
+        if (!userid.isNullOrBlank()) parts.add("userid=$userid")
+        return parts.joinToString("; ")
     }
 
-    private fun post(
+    private suspend fun send(
+        method: String,
         url: String,
         params: MutableMap<String, String>,
-        body: JSONObject,
+        body: String?,
         device: Device,
-        userAgent: String,
-    ): Int {
-        return try {
-            val raw = body.toString()
-            params["signature"] = signature(params, SALT_LITE, raw)
-            val query = params.entries.joinToString("&") { "${it.key}=${encode(it.value)}" }
-            val conn = (URL("$url?$query").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
+        userid: String? = null,
+        token: String? = null,
+        userAgent: String = UA_DEFAULT,
+        xRouter: String? = null,
+        signed: Boolean = true,
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        if (!params.containsKey("clienttime")) {
+            params["clienttime"] = nowSeconds().toString()
+        }
+        val payload = body.orEmpty()
+        if (signed && !params.containsKey("signature")) {
+            params["signature"] = signature(params, ROUTE, payload)
+        }
+        val query = params.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
+        val target = if (query.isEmpty()) url else "$url?$query"
+        val clienttime = params["clienttime"].orEmpty()
+        try {
+            val conn = (URL(target).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
                 connectTimeout = 15_000
                 readTimeout = 20_000
                 setRequestProperty("User-Agent", userAgent)
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("dfid", device.dfid)
                 setRequestProperty("mid", device.mid)
-                setRequestProperty("clienttime", params["clienttime"].orEmpty())
+                setRequestProperty("clienttime", clienttime)
+                setRequestProperty("kg-rc", "1")
+                setRequestProperty("kg-thash", KG_THASH)
+                setRequestProperty("kg-rec", "1")
+                setRequestProperty("kg-rf", KG_RF)
+                setRequestProperty("Cookie", cookieHeader(device, userid, token))
+                if (!xRouter.isNullOrBlank()) setRequestProperty("x-router", xRouter)
             }
-            conn.outputStream.use { it.write(raw.toByteArray()) }
-            readJson(conn)?.optInt("error_code", -1) ?: -1
+            if (body != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (text.isBlank()) null else runCatching { JSONObject(text) }.getOrNull()
         } catch (e: Exception) {
-            -1
+            null
         }
     }
 
-    private fun readJson(conn: HttpURLConnection): JSONObject? {
+    /** md3Music crypto.rs rsa_raw_encrypt：零填充到模长后做裸 RSA，输出大写 hex */
+    private fun rsaNoPaddingHexUpper(plain: String): String {
         return try {
-            val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            conn.disconnect()
-            if (text.isBlank()) null else JSONObject(text)
+            val spec = X509EncodedKeySpec(Base64.decode(PUBLIC_LITE_RSA_KEY, Base64.DEFAULT))
+            val publicKey = KeyFactory.getInstance("RSA").generatePublic(spec) as RSAPublicKey
+            val modLength = (publicKey.modulus.bitLength() + 7) / 8
+            val input = plain.toByteArray(Charsets.UTF_8)
+            val padded = ByteArray(modLength)
+            System.arraycopy(input, 0, padded, 0, minOf(input.size, modLength))
+            val cipher = Cipher.getInstance("RSA/ECB/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, publicKey)
+            val out = cipher.doFinal(padded)
+            buildString {
+                for (byte in out) {
+                    append(String.format("%02X", byte))
+                }
+            }
         } catch (e: Exception) {
-            null
+            ""
         }
     }
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
-    private fun md5(input: String): String {
-        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray())
-        val builder = StringBuilder()
-        for (byte in digest) builder.append(String.format("%02x", byte))
-        return builder.toString()
+}
+
+/** md5 小写十六进制，供签名与设备指纹共用 */
+private fun md5(input: String): String {
+    val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+    return buildString {
+        for (byte in digest) {
+            append(String.format("%02x", byte))
+        }
     }
 }
