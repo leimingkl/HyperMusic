@@ -165,7 +165,7 @@ private suspend fun loadCloudPlaylists(
     }.getOrNull()
     if (remote == null) {
         return if (cached.isEmpty()) {
-            PlaylistLoadResult(emptyList(), "云端$title加载失败，请检查网络后重试")
+            PlaylistLoadResult(emptyList(), "云端${title}加载失败，请检查网络后重试")
         } else {
             PlaylistLoadResult(cached, "云端拉取失败，当前展示上次缓存", fromCache = true)
         }
