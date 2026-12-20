@@ -1,5 +1,7 @@
 package com.miuixmusic.player.ui.screens
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,10 +31,8 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +55,7 @@ import com.miuixmusic.player.ui.AppIcons
 import com.miuixmusic.player.ui.components.CoverArt
 import com.miuixmusic.player.ui.components.formatDuration
 import kotlinx.coroutines.delay
+import com.miuixmusic.player.ui.theme.HyperOs4
 
 /**
  * 二级播放详情页：大封面 + 曲目信息 + 进度 + 播放控制 + 播放队列。
@@ -78,11 +79,11 @@ fun PlayerDetailScreen(
     }
 
     val dark = isSystemInDarkTheme()
-    val background = if (dark) Color(0xFF121212) else Color(0xFFF7F7F8)
-    val titleColor = if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
-    val hintColor = if (dark) Color(0xFF9A9A9A) else Color(0xFF7A7A7A)
-    val trackColor = if (dark) Color(0x33FFFFFF) else Color(0x1F000000)
-    val accentColor = if (dark) Color(0xFF3ED0AB) else Color(0xFF26A98B)
+    val background = HyperOs4.background(dark)
+    val titleColor = HyperOs4.title(dark)
+    val hintColor = HyperOs4.hint(dark)
+    val trackColor = HyperOs4.track(dark)
+    val accentColor = HyperOs4.accent(dark)
 
     val current = state.current
 
@@ -388,7 +389,7 @@ private fun QueueRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(HyperOs4.InnerShape)
             .clickable { onClick() }
             .padding(horizontal = 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

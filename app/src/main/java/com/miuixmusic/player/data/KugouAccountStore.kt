@@ -15,6 +15,9 @@ object KugouAccountStore {
     private const val KEY_USERID = "userid"
     private const val KEY_VIP_END = "vip_end"
     private const val KEY_NICKNAME = "nickname"
+
+    /** 账号头像地址：登录/刷新资料后落库的已归一化 https 直链，供图片层与 UI 共用 */
+    private const val KEY_AVATAR = "avatar"
     private const val KEY_CHECKIN_DATE = "checkin_date"
     private const val KEY_CHECKIN_SUMMARY = "checkin_summary"
     private const val KEY_CHECKIN_AT = "checkin_at"
@@ -46,6 +49,7 @@ object KugouAccountStore {
             .remove(KEY_USERID)
             .remove(KEY_VIP_END)
             .remove(KEY_NICKNAME)
+            .remove(KEY_AVATAR)
             .remove(KEY_CHECKIN_DATE)
             .remove(KEY_CHECKIN_SUMMARY)
             .remove(KEY_CHECKIN_AT)
@@ -64,6 +68,13 @@ object KugouAccountStore {
 
     fun saveNickname(context: Context, value: String?) {
         prefs(context).edit().putString(KEY_NICKNAME, value ?: "").apply()
+    }
+
+    fun avatar(context: Context): String? =
+        prefs(context).getString(KEY_AVATAR, null)?.takeIf { it.isNotBlank() }
+
+    fun saveAvatar(context: Context, value: String?) {
+        prefs(context).edit().putString(KEY_AVATAR, value ?: "").apply()
     }
 
     fun lastCheckinDate(context: Context): String? =

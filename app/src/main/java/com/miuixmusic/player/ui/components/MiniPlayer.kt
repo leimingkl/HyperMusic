@@ -1,5 +1,7 @@
 package com.miuixmusic.player.ui.components
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,14 +21,11 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +38,7 @@ import com.miuixmusic.player.data.LocalAudio
 import com.miuixmusic.player.player.PlaybackController
 import com.miuixmusic.player.player.PlaybackState
 import kotlinx.coroutines.delay
+import com.miuixmusic.player.ui.theme.HyperOs4
 
 /** 底部迷你播放条：无曲目时不占位 */
 @Composable
@@ -81,13 +81,13 @@ private fun MiniPlayerBar(
     modifier: Modifier = Modifier,
 ) {
     val dark = isSystemInDarkTheme()
-    val barColor = if (dark) Color(0xFF1C1C1C) else Color(0xFFFFFFFF)
-    val titleColor = if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
-    val hintColor = if (dark) Color(0xFF8A8A8A) else Color(0xFF8C8C8C)
-    val trackColor = if (dark) Color(0x33FFFFFF) else Color(0x1F000000)
-    val dividerColor = if (dark) Color(0x1FFFFFFF) else Color(0x12000000)
-    val accentColor = if (dark) Color(0xFF3ED0AB) else Color(0xFF26A98B)
-    val errorColor = if (dark) Color(0xFFFF8A80) else Color(0xFFD93636)
+    val barColor = HyperOs4.card(dark)
+    val titleColor = HyperOs4.title(dark)
+    val hintColor = HyperOs4.hint(dark)
+    val trackColor = HyperOs4.track(dark)
+    val dividerColor = HyperOs4.dividerSubtle(dark)
+    val accentColor = HyperOs4.accent(dark)
+    val errorColor = HyperOs4.danger(dark)
 
     var barWidth by remember { mutableIntStateOf(1) }
     val rawProgress = if (state.durationMs > 0) {

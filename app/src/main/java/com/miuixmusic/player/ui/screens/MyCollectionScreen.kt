@@ -1,5 +1,7 @@
 package com.miuixmusic.player.ui.screens
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -24,17 +26,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +54,7 @@ import com.miuixmusic.player.player.CloudPlayback
 import com.miuixmusic.player.player.PlaybackController
 import com.miuixmusic.player.ui.AppIcons
 import kotlinx.coroutines.launch
+import com.miuixmusic.player.ui.theme.HyperOs4
 
 /**
  * 「我的」页云端二级页：收藏 / 歌单 / 歌单详情。
@@ -99,7 +99,7 @@ private fun CloudPlaylistPage(
 ) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
-    val background = if (dark) Color(0xFF121212) else Color(0xFFF7F7F8)
+    val background = HyperOs4.background(dark)
 
     var playlists by remember { mutableStateOf<List<KugouApi.KugouPlaylist>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -160,7 +160,7 @@ private suspend fun loadCloudPlaylists(
     val userid = KugouAccountStore.userid(context)
     val token = KugouAccountStore.token(context)
     if (userid == null || token == null) {
-        return PlaylistLoadResult(emptyList(), "登录酷狗账号后可查看云端$title")
+        return PlaylistLoadResult(emptyList(), "登录酷狗账号后可查看云端${title}")
     }
     val cached = MyPlaylistStore.cachedPlaylists(context, userid).filter(filter)
     val remote = runCatching {
@@ -180,7 +180,7 @@ private suspend fun loadCloudPlaylists(
 @Composable
 private fun PageTopBar(title: String, onBack: () -> Unit) {
     val dark = isSystemInDarkTheme()
-    val titleColor = if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
+    val titleColor = HyperOs4.title(dark)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -228,7 +228,7 @@ private fun PlaylistListBody(
     modifier: Modifier = Modifier,
 ) {
     val dark = isSystemInDarkTheme()
-    val bodyColor = if (dark) Color(0xFFB8B8B8) else Color(0xFF6B6B6B)
+    val bodyColor = HyperOs4.body(dark)
 
     if (loading) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -274,14 +274,14 @@ private fun PlaylistRow(
     onClick: () -> Unit,
 ) {
     val dark = isSystemInDarkTheme()
-    val cardColor = if (dark) Color(0xFF1E1E1E) else Color(0xFFFFFFFF)
-    val itemColor = if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
-    val bodyColor = if (dark) Color(0xFF8F8F8F) else Color(0xFF8A8F98)
+    val cardColor = HyperOs4.card(dark)
+    val itemColor = HyperOs4.title(dark)
+    val bodyColor = HyperOs4.body(dark)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(HyperOs4.CardShape)
             .background(cardColor)
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -309,7 +309,7 @@ private fun PlaylistRow(
         Image(
             painter = rememberVectorPainter(AppIcons.ChevronRight),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(if (dark) Color(0xFF6E6E6E) else Color(0xFFB4B4B4)),
+            colorFilter = ColorFilter.tint(HyperOs4.arrow(dark)),
             modifier = Modifier.size(16.dp),
         )
     }
@@ -323,9 +323,9 @@ private fun PlaylistDetail(
 ) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
-    val cardColor = if (dark) Color(0xFF1E1E1E) else Color(0xFFFFFFFF)
-    val itemColor = if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
-    val bodyColor = if (dark) Color(0xFF8F8F8F) else Color(0xFF8A8F98)
+    val cardColor = HyperOs4.card(dark)
+    val itemColor = HyperOs4.title(dark)
+    val bodyColor = HyperOs4.body(dark)
 
     var songs by remember(playlist.id, playlist.listId) {
         mutableStateOf<List<KugouApi.KugouSong>>(emptyList())
@@ -500,7 +500,7 @@ private fun PlaylistDetail(
                                     text = if (loadingMore) "正在加载…" else "加载更多",
                                     style = TextStyle(fontSize = 12.sp, color = bodyColor),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(HyperOs4.InnerShape)
                                         .clickable { loadMore() }
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                 )
@@ -522,14 +522,14 @@ private fun SongRow(
     onClick: () -> Unit = {},
 ) {
     val dark = isSystemInDarkTheme()
-    val accentColor = if (dark) Color(0xFF3ED0AB) else Color(0xFF26A98B)
-    val itemColor = if (isCurrent) accentColor else if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
-    val bodyColor = if (dark) Color(0xFF8F8F8F) else Color(0xFF8A8F98)
+    val accentColor = HyperOs4.accent(dark)
+    val itemColor = if (isCurrent) accentColor else HyperOs4.title(dark)
+    val bodyColor = HyperOs4.body(dark)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(HyperOs4.InnerShape)
             .background(cardColor)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -570,13 +570,13 @@ private fun NoticeBar(
     onRetry: () -> Unit,
 ) {
     val dark = isSystemInDarkTheme()
-    val bodyColor = if (dark) Color(0xFFB8B8B8) else Color(0xFF6B6B6B)
-    val cardColor = if (dark) Color(0xFF1E1E1E) else Color(0xFFFFFFFF)
-    val accentColor = if (dark) Color(0xFF5B9BFF) else Color(0xFF2F6BFF)
+    val bodyColor = HyperOs4.body(dark)
+    val cardColor = HyperOs4.card(dark)
+    val accentColor = HyperOs4.accentBlue(dark)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(HyperOs4.CardShape)
             .background(cardColor)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -592,7 +592,7 @@ private fun NoticeBar(
                 text = "重试",
                 style = TextStyle(fontSize = 12.sp, color = accentColor),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(HyperOs4.InnerShape)
                     .clickable { onRetry() }
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
@@ -603,7 +603,7 @@ private fun NoticeBar(
 @Composable
 private fun EmptyBar(text: String) {
     val dark = isSystemInDarkTheme()
-    val bodyColor = if (dark) Color(0xFF8F8F8F) else Color(0xFF8A8F98)
+    val bodyColor = HyperOs4.body(dark)
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -619,12 +619,12 @@ private fun EmptyBar(text: String) {
 
 @Composable
 private fun CoverPlaceholder(size: Dp, dark: Boolean) {
-    val placeholderColor = if (dark) Color(0xFF2A2A2A) else Color(0xFFE4E7EB)
-    val iconColor = if (dark) Color(0xFF6E6E6E) else Color(0xFFA3A9B3)
+    val placeholderColor = HyperOs4.placeholder(dark)
+    val iconColor = HyperOs4.arrow(dark)
     Box(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(HyperOs4.InnerShape)
             .background(placeholderColor),
         contentAlignment = Alignment.Center,
     ) {

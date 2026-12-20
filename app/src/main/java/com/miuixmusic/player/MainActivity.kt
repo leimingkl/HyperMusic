@@ -8,6 +8,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import com.miuixmusic.player.data.AudioCacheManager
 import com.miuixmusic.player.data.CheckinManager
+import com.miuixmusic.player.data.KugouAccountSync
 import com.miuixmusic.player.ui.MainApp
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
@@ -25,6 +26,8 @@ class MainActivity : ComponentActivity() {
                 // 启动即按缓存天数与容量上限清理一次（IO 线程，不阻塞首屏）
                 launch { AudioCacheManager.cleanup(applicationContext) }
                 launch { CheckinManager.autoCheckinIfNeeded(applicationContext) }
+                // 冷启动刷新昵称 / 头像 / 会员到期时间：数据落库后各页面直接读缓存，无需各自请求
+                launch { KugouAccountSync.refresh(applicationContext) }
             }
             MiuixTheme(controller = controller) {
                 MainApp()

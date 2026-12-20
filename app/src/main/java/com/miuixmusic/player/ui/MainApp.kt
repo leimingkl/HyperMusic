@@ -1,21 +1,20 @@
 package com.miuixmusic.player.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.miuixmusic.player.ui.components.MiniPlayer
 import com.miuixmusic.player.ui.screens.AccountScreen
 import com.miuixmusic.player.ui.screens.HomeScreen
 import com.miuixmusic.player.ui.screens.LocalMusicScreen
 import com.miuixmusic.player.ui.screens.MineScreen
-import com.miuixmusic.player.ui.screens.MyFavoriteScreen
-import com.miuixmusic.player.ui.screens.MyPlaylistScreen
+import com.miuixmusic.player.ui.screens.NetworkCacheScreen
 import com.miuixmusic.player.ui.screens.PlayerDetailScreen
 import com.miuixmusic.player.ui.screens.SettingsScreen
 import top.yukonga.miuix.kmp.basic.NavigationBar
@@ -42,8 +41,7 @@ fun MainApp() {
     var showPlayerDetail by rememberSaveable { mutableStateOf(false) }
     var showAccount by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showFavorites by rememberSaveable { mutableStateOf(false) }
-    var showMyPlaylists by rememberSaveable { mutableStateOf(false) }
+    var showNetworkCache by rememberSaveable { mutableStateOf(false) }
 
     if (showAccount) {
         BackHandler { showAccount = false }
@@ -51,21 +49,19 @@ fun MainApp() {
         return
     }
 
+    // 三级页：设置 → 网络与缓存，返回时回到设置页而不是直接回首页
+    if (showNetworkCache) {
+        BackHandler { showNetworkCache = false }
+        NetworkCacheScreen(onBack = { showNetworkCache = false })
+        return
+    }
+
     if (showSettings) {
         BackHandler { showSettings = false }
-        SettingsScreen(onBack = { showSettings = false })
-        return
-    }
-
-    if (showFavorites) {
-        BackHandler { showFavorites = false }
-        MyFavoriteScreen(onBack = { showFavorites = false })
-        return
-    }
-
-    if (showMyPlaylists) {
-        BackHandler { showMyPlaylists = false }
-        MyPlaylistScreen(onBack = { showMyPlaylists = false })
+        SettingsScreen(
+            onBack = { showSettings = false },
+            onOpenNetworkCache = { showNetworkCache = true },
+        )
         return
     }
 
@@ -98,8 +94,6 @@ fun MainApp() {
             else -> MineScreen(
                 innerPadding = innerPadding,
                 onOpenAccount = { showAccount = true },
-                onOpenFavorites = { showFavorites = true },
-                onOpenPlaylists = { showMyPlaylists = true },
                 onOpenSettings = { showSettings = true },
             )
         }

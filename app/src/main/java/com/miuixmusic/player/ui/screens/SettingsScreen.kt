@@ -1,5 +1,8 @@
 package com.miuixmusic.player.ui.screens
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,31 +22,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.miuixmusic.player.data.AudioCacheManager
 import com.miuixmusic.player.ui.AppIcons
+import com.miuixmusic.player.ui.theme.HyperOs4
 import kotlinx.coroutines.launch
 
 /** 设置条目数据 */
@@ -72,29 +70,154 @@ private val aboutEntries = listOf(
 )
 
 /**
- * 设置二级页。
+ * 设置二级页（HyperOS 4 设置样式）。
  *
- * 布局对齐目标图：大标题 + 副标题，圆角卡片分组，条目右侧箭头。
- * 其中「网络与缓存」为真实交互分组：缓存天数选择、当前占用、立即清理。
- * 顶栏做状态栏避让，避免与状态栏文字重叠。
+ * 只保留分组入口：「网络与缓存」不再内联缓存交互，改为单条入口并显示缓存天数与占用摘要，
+ * 具体的天数选择 / 占用统计 / 立即清理统一收敛到三级页 [NetworkCacheScreen]。
  */
 @Composable
 fun SettingsScreen(
+    onBack: () -> Unit,
+    onOpenNetworkCache: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val dark = isSystemInDarkTheme()
+
+    var cacheDays by remember { mutableStateOf(AudioCacheManager.cacheDays(context)) }
+    // -1 表示占用大小还没算出来（IO 线程统计，首帧不阻塞）
+    var cacheSize by remember { mutableStateOf(-1L) }
+
+    // 每次从三级页返回时本页会重建，摘要随之刷新
+    LaunchedEffect(Unit) {
+        cacheDays = AudioCacheManager.cacheDays(context)
+        cacheSize = AudioCacheManager.totalSize(context)
+    }
+
+    val sizeText = if (cacheSize < 0L) "统计中…" else AudioCacheManager.formatSize(cacheSize)
+    val daysText = AudioCacheManager.cacheDaysLabel(cacheDays)
+    val notReady: (String) -> Unit = { title ->
+        Toast.makeText(context, "$title 暂未接入", Toast.LENGTH_SHORT).show()
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(HyperOs4.background(dark))
+            .statusBarsPadding(),
+    ) {
+        SettingsTopBar(title = "设置", onBack = onBack, dark = dark)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = HyperOs4.ScreenPaddingH)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(HyperOs4.GroupSpacing),
+        ) {
+            BasicText(
+                text = "外观、播放与本地缓存",
+                style = HyperOs4.pageSubtitle(dark),
+            )
+
+            SettingGroup(dark = dark, title = "外观与播放") {
+                SettingCard(dark = dark) {
+                    appearanceEntries.forEachIndexed { index, entry ->
+                        SettingRow(
+                            title = entry.title,
+                            subtitle = entry.subtitle,
+                            dark = dark,
+                            onClick = { notReady(entry.title) },
+                        )
+                        if (index != appearanceEntries.lastIndex) {
+                            SettingDivider(HyperOs4.dividerSubtle(dark))
+                        }
+                    }
+                }
+            }
+
+            SettingGroup(dark = dark, title = "网络与缓存") {
+                SettingCard(dark = dark) {
+                    SettingRow(
+                        title = "网络与缓存",
+                        subtitle = "缓存 $daysText · 占用 $sizeText",
+                        dark = dark,
+                        onClick = onOpenNetworkCache,
+                    )
+                }
+            }
+
+            SettingGroup(dark = dark, title = "隐私与手势") {
+                SettingCard(dark = dark) {
+                    privacyEntries.forEachIndexed { index, entry ->
+                        SettingRow(
+                            title = entry.title,
+                            subtitle = entry.subtitle,
+                            dark = dark,
+                            onClick = { notReady(entry.title) },
+                        )
+                        if (index != privacyEntries.lastIndex) {
+                            SettingDivider(HyperOs4.dividerSubtle(dark))
+                        }
+                    }
+                }
+            }
+
+            SettingGroup(dark = dark, title = "屏幕") {
+                SettingCard(dark = dark) {
+                    screenEntries.forEachIndexed { index, entry ->
+                        SettingRow(
+                            title = entry.title,
+                            subtitle = entry.subtitle,
+                            dark = dark,
+                            onClick = { notReady(entry.title) },
+                        )
+                        if (index != screenEntries.lastIndex) {
+                            SettingDivider(HyperOs4.dividerSubtle(dark))
+                        }
+                    }
+                }
+            }
+
+            SettingGroup(dark = dark, title = "关于") {
+                SettingCard(dark = dark) {
+                    aboutEntries.forEachIndexed { index, entry ->
+                        SettingRow(
+                            title = entry.title,
+                            subtitle = entry.subtitle,
+                            dark = dark,
+                            onClick = { notReady(entry.title) },
+                        )
+                        if (index != aboutEntries.lastIndex) {
+                            SettingDivider(HyperOs4.dividerSubtle(dark))
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/**
+ * 三级页：网络与缓存。
+ *
+ * 缓存天数选择、当前占用统计、立即清理三项都收敛在此页，数据全部复用 [AudioCacheManager]，
+ * 不改动任何缓存策略本身。
+ */
+@Composable
+fun NetworkCacheScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dark = isSystemInDarkTheme()
-    val background = if (dark) Color(0xFF121212) else Color(0xFFF7F7F8)
-    val titleColor = if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
-    val bodyColor = if (dark) Color(0xFF9A9A9A) else Color(0xFF7C7C7C)
-    val cardColor = if (dark) Color(0xFF1E1E1E) else Color(0xFFFFFFFF)
-    val dividerColor = if (dark) Color(0xFF2B2B2B) else Color(0xFFEEEEEE)
-    val arrowColor = if (dark) Color(0xFF6E6E6E) else Color(0xFFB4B4B4)
 
     var cacheDays by remember { mutableStateOf(AudioCacheManager.cacheDays(context)) }
-    // -1 表示占用大小还没算出来（IO 线程统计，首帧不阻塞）
     var cacheSize by remember { mutableStateOf(-1L) }
     var showDaysDialog by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
@@ -105,132 +228,76 @@ fun SettingsScreen(
 
     val sizeText = if (cacheSize < 0L) "统计中…" else AudioCacheManager.formatSize(cacheSize)
     val daysText = AudioCacheManager.cacheDaysLabel(cacheDays)
-    val notReady: (String) -> Unit = { title ->
-        Toast.makeText(context, "${title} 暂未接入", Toast.LENGTH_SHORT).show()
-    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(background)
+            .background(HyperOs4.background(dark))
             .statusBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 16.dp, top = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { onBack() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Image(
-                    painter = rememberVectorPainter(AppIcons.Back),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(titleColor),
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                BasicText(
-                    text = "返回",
-                    style = TextStyle(fontSize = 13.sp, color = titleColor),
-                )
-            }
-        }
+        SettingsTopBar(title = "网络与缓存", onBack = onBack, dark = dark)
 
         Column(
             modifier = Modifier
+                .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = HyperOs4.ScreenPaddingH)
                 .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(HyperOs4.GroupSpacing),
         ) {
-            Spacer(Modifier.height(6.dp))
+            SettingGroup(dark = dark, title = "缓存策略") {
+                SettingCard(dark = dark) {
+                    SettingRow(
+                        title = "缓存天数",
+                        subtitle = "超过保留天数的缓存会在启动时自动清理",
+                        valueText = daysText,
+                        dark = dark,
+                        onClick = { showDaysDialog = true },
+                    )
+                    SettingDivider(HyperOs4.dividerSubtle(dark))
+                    SettingRow(
+                        title = "当前占用",
+                        subtitle = "已下载的音频临时文件",
+                        valueText = sizeText,
+                        showArrow = false,
+                        enabled = false,
+                        dark = dark,
+                        onClick = {},
+                    )
+                    SettingDivider(HyperOs4.dividerSubtle(dark))
+                    SettingRow(
+                        title = "立即清理缓存",
+                        subtitle = "清空全部已缓存的音频文件",
+                        valueText = if (clearing) "清理中…" else "",
+                        showArrow = false,
+                        dark = dark,
+                        onClick = {
+                            if (clearing) return@SettingRow
+                            clearing = true
+                            scope.launch {
+                                val ok = runCatching { AudioCacheManager.clearAll(context) }
+                                    .getOrDefault(false)
+                                cacheSize = AudioCacheManager.totalSize(context)
+                                clearing = false
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "缓存已清理" else "清理失败，请稍后重试",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                    )
+                }
+            }
+
             BasicText(
-                text = "设置",
-                style = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = titleColor),
-            )
-            Spacer(Modifier.height(6.dp))
-            BasicText(
-                text = "个性化你的 HyperMusic",
-                style = TextStyle(fontSize = 13.sp, color = bodyColor),
+                text = "缓存仅保存最近播放过的音频临时文件，超出保留天数或总量上限（1 GB）时自动清理，不会影响本地音乐文件。",
+                style = HyperOs4.caption(dark),
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
 
-            Spacer(Modifier.height(16.dp))
-            SettingCard(
-                entries = appearanceEntries,
-                titleColor = titleColor,
-                bodyColor = bodyColor,
-                cardColor = cardColor,
-                dividerColor = dividerColor,
-                arrowColor = arrowColor,
-                onClick = notReady,
-            )
-
-            Spacer(Modifier.height(16.dp))
-            CacheCard(
-                daysText = daysText,
-                sizeText = sizeText,
-                clearing = clearing,
-                titleColor = titleColor,
-                bodyColor = bodyColor,
-                cardColor = cardColor,
-                dividerColor = dividerColor,
-                arrowColor = arrowColor,
-                onPickDays = { showDaysDialog = true },
-                onRefreshSize = {
-                    scope.launch { cacheSize = AudioCacheManager.totalSize(context) }
-                },
-                onClear = {
-                    if (!clearing) {
-                        clearing = true
-                        scope.launch {
-                            AudioCacheManager.clearAll(context)
-                            cacheSize = AudioCacheManager.totalSize(context)
-                            clearing = false
-                            Toast.makeText(context, "缓存已清理", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
-            )
-
-            Spacer(Modifier.height(16.dp))
-            SettingCard(
-                entries = privacyEntries,
-                titleColor = titleColor,
-                bodyColor = bodyColor,
-                cardColor = cardColor,
-                dividerColor = dividerColor,
-                arrowColor = arrowColor,
-                onClick = notReady,
-            )
-
-            Spacer(Modifier.height(16.dp))
-            SettingCard(
-                entries = screenEntries,
-                titleColor = titleColor,
-                bodyColor = bodyColor,
-                cardColor = cardColor,
-                dividerColor = dividerColor,
-                arrowColor = arrowColor,
-                onClick = notReady,
-            )
-
-            Spacer(Modifier.height(16.dp))
-            SettingCard(
-                entries = aboutEntries,
-                titleColor = titleColor,
-                bodyColor = bodyColor,
-                cardColor = cardColor,
-                dividerColor = dividerColor,
-                arrowColor = arrowColor,
-                onClick = notReady,
-            )
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(24.dp))
         }
     }
 
@@ -239,251 +306,206 @@ fun SettingsScreen(
             current = cacheDays,
             dark = dark,
             onDismiss = { showDaysDialog = false },
-            onPick = { days ->
-                showDaysDialog = false
+            onSelect = { days ->
                 cacheDays = days
                 AudioCacheManager.setCacheDays(context, days)
-                // 改完天数立即按新策略清一次，避免旧缓存继续占用空间
-                scope.launch {
-                    cacheSize = AudioCacheManager.cleanup(context)
-                }
+                showDaysDialog = false
             },
         )
     }
 }
 
-/** 普通设置分组卡片：条目点击统一走上层回调 */
+/** 页面顶栏：返回 + 大标题 */
 @Composable
-private fun SettingCard(
-    entries: List<SettingEntry>,
-    titleColor: Color,
-    bodyColor: Color,
-    cardColor: Color,
-    dividerColor: Color,
-    arrowColor: Color,
-    onClick: (String) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(cardColor),
-    ) {
-        entries.forEachIndexed { index, entry ->
-            SettingRow(
-                title = entry.title,
-                subtitle = entry.subtitle,
-                titleColor = titleColor,
-                bodyColor = bodyColor,
-                arrowColor = arrowColor,
-                onClick = { onClick(entry.title) },
-            )
-            if (index != entries.lastIndex) {
-                SettingDivider(dividerColor = dividerColor)
-            }
-        }
-    }
-}
-
-/** 「网络与缓存」分组：缓存天数、当前占用、立即清理 */
-@Composable
-private fun CacheCard(
-    daysText: String,
-    sizeText: String,
-    clearing: Boolean,
-    titleColor: Color,
-    bodyColor: Color,
-    cardColor: Color,
-    dividerColor: Color,
-    arrowColor: Color,
-    onPickDays: () -> Unit,
-    onRefreshSize: () -> Unit,
-    onClear: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(cardColor),
-    ) {
-        SettingRow(
-            title = "网络与缓存",
-            subtitle = "已播放的云端歌曲缓存在本地，缓存上限 1GB",
-            titleColor = titleColor,
-            bodyColor = bodyColor,
-            arrowColor = arrowColor,
-            showArrow = false,
-            onClick = onRefreshSize,
-        )
-        SettingDivider(dividerColor = dividerColor)
-        SettingRow(
-            title = "缓存天数",
-            subtitle = "超过所选天数的缓存会自动清理",
-            titleColor = titleColor,
-            bodyColor = bodyColor,
-            arrowColor = arrowColor,
-            trailing = daysText,
-            onClick = onPickDays,
-        )
-        SettingDivider(dividerColor = dividerColor)
-        SettingRow(
-            title = "缓存占用",
-            subtitle = "超出上限时按最近使用时间淘汰",
-            titleColor = titleColor,
-            bodyColor = bodyColor,
-            arrowColor = arrowColor,
-            trailing = sizeText,
-            showArrow = false,
-            onClick = onRefreshSize,
-        )
-        SettingDivider(dividerColor = dividerColor)
-        SettingRow(
-            title = "立即清理缓存",
-            subtitle = if (clearing) "正在清理…" else "删除全部已缓存音频，不影响歌单与收藏",
-            titleColor = titleColor,
-            bodyColor = bodyColor,
-            arrowColor = arrowColor,
-            showArrow = false,
-            onClick = onClear,
-        )
-    }
-}
-
-/** 单条设置项：左侧标题 + 副标题，右侧可选数值与箭头 */
-@Composable
-private fun SettingRow(
+private fun SettingsTopBar(
     title: String,
-    subtitle: String,
-    titleColor: Color,
-    bodyColor: Color,
-    arrowColor: Color,
-    trailing: String = "",
-    showArrow: Boolean = true,
-    onClick: () -> Unit,
+    onBack: () -> Unit,
+    dark: Boolean,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .height(56.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(HyperOs4.InnerShape)
+                .clickable { onBack() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = rememberVectorPainter(AppIcons.Back),
+                contentDescription = "返回",
+                colorFilter = ColorFilter.tint(HyperOs4.title(dark)),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        BasicText(
+            text = title,
+            style = HyperOs4.pageTitle(dark),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 分组：标题 + 卡片 */
+@Composable
+private fun SettingGroup(
+    dark: Boolean,
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BasicText(
+            text = title,
+            style = HyperOs4.groupTitle(dark),
+            modifier = Modifier.padding(start = 4.dp),
+        )
+        content()
+    }
+}
+
+/** 分组卡片容器 */
+@Composable
+private fun SettingCard(
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(HyperOs4.CardShape)
+            .background(HyperOs4.cardSubtle(dark)),
+        content = { content() },
+    )
+}
+
+/** 单条设置项：标题 + 副标题 + 右侧值 + 箭头 */
+@Composable
+private fun SettingRow(
+    title: String,
+    subtitle: String,
+    dark: Boolean,
+    onClick: () -> Unit,
+    valueText: String = "",
+    showArrow: Boolean = true,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(HyperOs4.RowHeight)
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = HyperOs4.CardPaddingH),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             BasicText(
                 text = title,
-                style = TextStyle(fontSize = 15.sp, color = titleColor),
+                style = HyperOs4.itemTitle(dark),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
             BasicText(
                 text = subtitle,
-                style = TextStyle(fontSize = 12.sp, color = bodyColor),
+                style = HyperOs4.itemSubtitle(dark),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (trailing.isNotBlank()) {
+        if (valueText.isNotBlank()) {
             Spacer(Modifier.width(10.dp))
             BasicText(
-                text = trailing,
-                style = TextStyle(fontSize = 13.sp, color = bodyColor),
+                text = valueText,
+                style = HyperOs4.itemValue(dark),
+                maxLines = 1,
             )
         }
         if (showArrow) {
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(4.dp))
             Image(
                 painter = rememberVectorPainter(AppIcons.ChevronRight),
                 contentDescription = null,
-                colorFilter = ColorFilter.tint(arrowColor),
+                colorFilter = ColorFilter.tint(HyperOs4.arrow(dark)),
                 modifier = Modifier.size(16.dp),
             )
         }
     }
 }
 
-/** 卡片内分隔线 */
+/** 条目之间的细分隔线 */
 @Composable
-private fun SettingDivider(dividerColor: Color) {
+private fun SettingDivider(color: androidx.compose.ui.graphics.Color) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp)
+            .padding(start = HyperOs4.CardPaddingH)
             .height(0.6.dp)
-            .background(dividerColor),
+            .background(color),
     )
 }
 
-/** 缓存天数选择弹窗，样式与设置页卡片保持一致，深浅色跟随系统 */
+/** 缓存天数选择弹窗 */
 @Composable
 private fun CacheDaysDialog(
     current: Int,
     dark: Boolean,
     onDismiss: () -> Unit,
-    onPick: (Int) -> Unit,
+    onSelect: (Int) -> Unit,
 ) {
-    val cardColor = if (dark) Color(0xFF1E1E1E) else Color(0xFFFFFFFF)
-    val titleColor = if (dark) Color(0xFFF2F2F2) else Color(0xFF1A1A1A)
-    val bodyColor = if (dark) Color(0xFF9A9A9A) else Color(0xFF7C7C7C)
-    val dividerColor = if (dark) Color(0xFF2B2B2B) else Color(0xFFEEEEEE)
-
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(cardColor)
-                .padding(vertical = 18.dp),
+                .clip(HyperOs4.CardShape)
+                .background(HyperOs4.card(dark))
+                .padding(vertical = 16.dp),
         ) {
             BasicText(
                 text = "缓存天数",
-                style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = titleColor),
-                modifier = Modifier.padding(horizontal = 22.dp),
+                style = HyperOs4.itemTitle(dark).copy(fontWeight = FontWeight.Medium),
+                modifier = Modifier.padding(horizontal = 20.dp),
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             BasicText(
-                text = "超期缓存会在启动与播放前自动清理",
-                style = TextStyle(fontSize = 12.sp, color = bodyColor),
-                modifier = Modifier.padding(horizontal = 22.dp),
+                text = "超过保留天数的缓存会被自动清理",
+                style = HyperOs4.caption(dark),
+                modifier = Modifier.padding(horizontal = 20.dp),
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             AudioCacheManager.DAY_OPTIONS.forEach { days ->
+                val selected = days == current
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onPick(days) }
-                        .padding(horizontal = 22.dp, vertical = 13.dp),
+                        .height(46.dp)
+                        .clickable { onSelect(days) }
+                        .padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     BasicText(
                         text = AudioCacheManager.cacheDaysLabel(days),
-                        style = TextStyle(fontSize = 15.sp, color = titleColor),
+                        style = HyperOs4.itemTitle(dark).copy(
+                            color = if (selected) HyperOs4.accentBlue(dark) else HyperOs4.title(dark),
+                        ),
                         modifier = Modifier.weight(1f),
                     )
-                    if (days == current) {
+                    if (selected) {
                         BasicText(
-                            text = "✓",
-                            style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = titleColor),
+                            text = "已选",
+                            style = HyperOs4.caption(dark).copy(color = HyperOs4.accentBlue(dark)),
                         )
                     }
                 }
-            }
-            Spacer(Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.6.dp)
-                    .background(dividerColor),
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onDismiss() }
-                    .padding(vertical = 14.dp),
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                BasicText(
-                    text = "取消",
-                    style = TextStyle(fontSize = 15.sp, color = bodyColor),
-                )
             }
         }
     }

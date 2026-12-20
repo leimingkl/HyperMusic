@@ -1,5 +1,7 @@
 package com.miuixmusic.player.ui.screens
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -18,16 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +44,7 @@ import com.miuixmusic.player.player.PlaybackController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.miuixmusic.player.ui.theme.HyperOs4
 
 /** 本地音乐页：扫描 + 结果持久化 + 点击播放 */
 @Composable
@@ -84,12 +84,12 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
     }
 
     val dark = isSystemInDarkTheme()
-    val cardColor = if (dark) Color(0xFF242424) else Color(0xFFF3F5F7)
-    val titleColor = if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
-    val bodyColor = if (dark) Color(0xFFB9B9B9) else Color(0xFF444444)
-    val hintColor = if (dark) Color(0xFF8A8A8A) else Color(0xFF8C8C8C)
-    val dividerColor = if (dark) Color(0x1FFFFFFF) else Color(0x12000000)
-    val accentColor = if (dark) Color(0xFF3ED0AB) else Color(0xFF26A98B)
+    val cardColor = HyperOs4.cardSubtle(dark)
+    val titleColor = HyperOs4.title(dark)
+    val bodyColor = HyperOs4.bodyStrong(dark)
+    val hintColor = HyperOs4.hint(dark)
+    val dividerColor = HyperOs4.dividerSubtle(dark)
+    val accentColor = HyperOs4.accent(dark)
 
     Column(
         modifier = Modifier
@@ -102,7 +102,7 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(HyperOs4.CardShape)
                 .background(cardColor)
                 .padding(16.dp),
         ) {
@@ -124,7 +124,7 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
                 Box(
                     modifier = Modifier
                         .height(36.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(HyperOs4.CardShape)
                         .background(accentColor)
                         .clickable(enabled = !scanning) {
                             if (LocalAudioScanner.hasPermission(context)) {
@@ -149,7 +149,7 @@ fun LocalMusicScreen(innerPadding: PaddingValues) {
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .clip(RoundedCornerShape(20.dp))
+                .clip(HyperOs4.CardShape)
                 .background(cardColor),
         ) {
             Row(

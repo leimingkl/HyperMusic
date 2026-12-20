@@ -1,11 +1,12 @@
 package com.miuixmusic.player.ui.screens
 
-import androidx.compose.foundation.Image
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,79 +18,112 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.miuixmusic.player.data.CloudDiscoveryRepository
 import com.miuixmusic.player.data.KugouAccountStore
+import com.miuixmusic.player.data.KugouApi
 import com.miuixmusic.player.data.LocalAudio
 import com.miuixmusic.player.data.LocalAudioStore
+import com.miuixmusic.player.player.CloudPlayback
 import com.miuixmusic.player.player.PlaybackController
-import com.miuixmusic.player.ui.AppIcons
+import com.miuixmusic.player.ui.components.AvatarArt
+import com.miuixmusic.player.ui.components.RemoteCover
+import com.miuixmusic.player.ui.theme.HyperOs4
+import kotlinx.coroutines.launch
 import java.time.LocalTime
 
 /**
- * 发现页（首页）。
+ * 发现页（首页），HyperOS 4 风格。
  *
- * 结构参考目标图：顶部问候、每日推荐 / 私人雷达双卡、推荐歌曲列表。
- * 数据来自本地扫描结果（无在线曲库时以本地歌曲承载）。
+ * 数据全部来自 [CloudDiscoveryRepository]：推荐歌曲（home.rs）、新歌速递（top.rs）、
+ * 榜单目录（rank.rs）、推荐卡片族（discovery_card.rs）。
+ * 页面结构：问候 + 每日推荐 / 私人雷达双卡 + 榜单横滑 + 推荐卡片组 + 为你推荐列表。
+ * 云端为空或失败时回退本地扫描结果，并保留空态 / 失败态提示与重试入口。
  */
 @Composable
 fun HomeScreen(innerPadding: PaddingValues) {
     val context = LocalContext.current
+    val dark = isSystemInDarkTheme()
+    val scope = rememberCoroutineScope()
     val controller = remember { PlaybackController.get(context) }
     val playback by controller.state.collectAsState()
 
-    var audios by remember { mutableStateOf<List<LocalAudio>>(emptyList()) }
     var nickname by remember { mutableStateOf<String?>(null) }
+    var avatarUrl by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        audios = LocalAudioStore.load(context)
+    var feed by remember { mutableStateOf<CloudDiscoveryRepository.Feed?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var reload by remember { mutableIntStateOf(0) }
+
+    // 云端为空时用于兜底的本地歌曲
+    var localAudios by remember { mutableStateOf<List<LocalAudio>>(emptyList()) }
+    // 双卡「播放全部」使用的队列：优先云端推荐，其次新歌，最后本地
+    var queue by remember { mutableStateOf<List<LocalAudio>>(emptyList()) }
+    var playingRankId by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(reload) {
+        loading = true
+        failed = false
         val uid = KugouAccountStore.userid(context)
         nickname = if (KugouAccountStore.isLoggedIn(context) && uid != null) {
-            "酷狗用户 ${uid.takeLast(4)}"
+            KugouAccountStore.nickname(context)?.takeIf { it.isNotBlank() }
+                ?: "酷狗用户 ${uid.takeLast(4)}"
         } else {
             null
         }
+        avatarUrl = KugouAccountStore.avatar(context)
+
+        val result = runCatching { CloudDiscoveryRepository.load(context, withCards = true) }.getOrNull()
+        feed = result
+        failed = result == null
+        localAudios = LocalAudioStore.load(context)
+        val cloud = result?.recommend.orEmpty().ifEmpty { result?.newSongs.orEmpty() }
+        queue = if (cloud.isNotEmpty()) CloudPlayback.toQueue(cloud) else localAudios
+        loading = false
     }
 
-    val dark = isSystemInDarkTheme()
-    val background = if (dark) Color(0xFF101010) else Color(0xFFF7F7F8)
-    val titleColor = if (dark) Color(0xFFF2F2F2) else Color(0xFF151515)
-    val bodyColor = if (dark) Color(0xFF9E9E9E) else Color(0xFF757575)
-    val cardColor = if (dark) Color(0xFF1D1D1D) else Color(0xFFFFFFFF)
-    val accentColor = if (dark) Color(0xFF5B9BFF) else Color(0xFF2F6BFF)
-    val dividerColor = if (dark) Color(0xFF272727) else Color(0xFFEDEDED)
+    val safeFeed = feed
+    val recommend = safeFeed?.recommend.orEmpty()
+    val newSongs = safeFeed?.newSongs.orEmpty()
+    val ranks = safeFeed?.ranks.orEmpty()
+    val cards = safeFeed?.cards.orEmpty()
+    val cloudEmpty = recommend.isEmpty() && newSongs.isEmpty() && ranks.isEmpty() && cards.isEmpty()
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(background)
+            .background(HyperOs4.background(dark))
             .padding(innerPadding),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(
+            start = HyperOs4.ScreenPaddingH,
+            end = HyperOs4.ScreenPaddingH,
+            top = HyperOs4.ScreenPaddingTop,
+            bottom = 24.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item {
+        // 顶部问候
+        item(key = "header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -97,136 +131,252 @@ fun HomeScreen(innerPadding: PaddingValues) {
                 Column(modifier = Modifier.weight(1f)) {
                     BasicText(
                         text = greetingText(),
-                        style = TextStyle(
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = titleColor,
-                        ),
+                        style = HyperOs4.pageTitle(dark),
                     )
                     Spacer(Modifier.height(6.dp))
                     BasicText(
                         text = nickname ?: "未登录 · 点击我的完成登录",
-                        style = TextStyle(fontSize = 13.sp, color = bodyColor),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(if (dark) Color(0xFF2A2A2A) else Color(0xFFEDF0F4)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(AppIcons.Account),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(accentColor),
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-        }
-
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                HomeRecommendCard(
-                    title = "每日推荐",
-                    subtitle = audios.firstOrNull()?.artist ?: "暂无本地歌曲",
-                    hint = if (audios.isEmpty()) "去本地音乐扫描" else "为你精选 ${audios.size} 首",
-                    darkBrush = Brush.linearGradient(listOf(Color(0xFF2B2B31), Color(0xFF15151A))),
-                    dark = dark,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        if (audios.isNotEmpty()) controller.playAll(audios, 0)
-                    },
-                )
-                HomeRecommendCard(
-                    title = "私人雷达",
-                    subtitle = audios.drop(1).firstOrNull()?.artist ?: "根据你的收藏生成",
-                    hint = "随机播放",
-                    darkBrush = Brush.linearGradient(listOf(Color(0xFFFF8A3D), Color(0xFFF2542D))),
-                    dark = dark,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        if (audios.isNotEmpty()) {
-                            controller.playAll(audios.shuffled(), 0)
-                        }
-                    },
-                )
-            }
-        }
-
-        item {
-            Column {
-                BasicText(
-                    text = "为你推荐",
-                    style = TextStyle(
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = titleColor,
-                    ),
-                )
-                Spacer(Modifier.height(4.dp))
-                BasicText(
-                    text = if (audios.isEmpty()) {
-                        "本地暂无歌曲，扫描后这里会展示推荐列表"
-                    } else {
-                        "根据本地收藏与播放记录生成"
-                    },
-                    style = TextStyle(fontSize = 12.sp, color = bodyColor),
-                )
-            }
-        }
-
-        items(audios.take(30), key = { it.id }) { audio ->
-            val isCurrent = playback.current?.id == audio.id
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(cardColor)
-                    .clickable {
-                        val index = audios.indexOfFirst { it.id == audio.id }
-                        controller.playAll(audios, if (index >= 0) index else 0)
-                    }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    BasicText(
-                        text = audio.title,
-                        style = TextStyle(
-                            fontSize = 14.sp,
-                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isCurrent) accentColor else titleColor,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    BasicText(
-                        text = audio.artist,
-                        style = TextStyle(fontSize = 12.sp, color = bodyColor),
+                        style = HyperOs4.pageSubtitle(dark),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                BasicText(
-                    text = if (isCurrent && playback.isPlaying) "播放中" else formatDuration(audio.durationMs),
-                    style = TextStyle(fontSize = 11.sp, color = bodyColor),
+                AvatarArt(
+                    url = avatarUrl,
+                    modifier = Modifier.size(40.dp),
+                    iconSize = 20.dp,
+                    background = HyperOs4.placeholder(dark),
+                    iconTint = HyperOs4.body(dark),
                 )
             }
         }
 
-        if (audios.isNotEmpty()) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(0.6.dp)
-                        .background(dividerColor),
+        // 每日推荐 / 私人雷达
+        item(key = "topCards") {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                HomeRecommendCard(
+                    title = "每日推荐",
+                    subtitle = recommend.firstOrNull()?.name ?: (localAudios.firstOrNull()?.title ?: "暂无推荐"),
+                    hint = if (queue.isEmpty()) "去本地音乐扫描" else "为你精选 ${queue.size} 首",
+                    darkBrush = HyperOs4.recommendBrush(),
+                    onClick = {
+                        if (queue.isNotEmpty()) {
+                            controller.playAll(queue, 0)
+                        } else {
+                            Toast.makeText(context, "暂无可播放曲目", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                HomeRecommendCard(
+                    title = "私人雷达",
+                    subtitle = newSongs.firstOrNull()?.name ?: "根据你的收藏生成",
+                    hint = "随机播放",
+                    darkBrush = HyperOs4.radarBrush(),
+                    onClick = {
+                        if (queue.isNotEmpty()) {
+                            controller.playAll(queue.shuffled(), 0)
+                        } else {
+                            Toast.makeText(context, "暂无可播放曲目", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
                 )
             }
+        }
+
+        // 加载 / 失败提示
+        if (loading) {
+            item(key = "loading") {
+                StateCard(text = "正在拉取云端推荐…", dark = dark)
+            }
+        } else if (failed) {
+            item(key = "failed") {
+                StateCard(
+                    text = "云端推荐加载失败，当前展示本地内容",
+                    actionText = "重试",
+                    dark = dark,
+                    onAction = { reload += 1 },
+                )
+            }
+        }
+
+        // 榜单
+        if (ranks.isNotEmpty()) {
+            item(key = "rankTitle") {
+                SectionHeader(title = "排行榜", subtitle = "实时更新的官方榜单", dark = dark)
+            }
+            item(key = "rankList") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    itemsIndexed(ranks, key = { index, rank -> "rank_${rank.rankId}_$index" }) { _, rank ->
+                        RankCard(
+                            rank = rank,
+                            loading = playingRankId == rank.rankId,
+                            dark = dark,
+                            onClick = {
+                                if (playingRankId != null) return@RankCard
+                                if (rank.rankId <= 0) {
+                                    Toast.makeText(context, "该榜单暂不可播放", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    playingRankId = rank.rankId
+                                    scope.launch {
+                                        val songs = runCatching {
+                                            KugouApi.rankSongs(
+                                                KugouAccountStore.device(context),
+                                                KugouAccountStore.userid(context).orEmpty(),
+                                                KugouAccountStore.token(context).orEmpty(),
+                                                rank.rankId,
+                                            )
+                                        }.getOrNull()
+                                        playingRankId = null
+                                        if (songs.isNullOrEmpty()) {
+                                            Toast.makeText(context, "榜单加载失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            controller.playAll(CloudPlayback.toQueue(songs), 0)
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 推荐卡片族
+        cards.forEach { card ->
+            if (card.songs.isNotEmpty()) {
+                item(key = "cardTitle_${card.cardId}") {
+                    SectionHeader(title = card.module, subtitle = "编辑精选", dark = dark)
+                }
+                item(key = "cardRow_${card.cardId}") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        itemsIndexed(
+                            card.songs.take(10),
+                            key = { index, song -> "card_${card.cardId}_${index}_${song.hash}" },
+                        ) { _, song ->
+                            SongTile(
+                                song = song,
+                                dark = dark,
+                                onClick = {
+                                    val songs = card.songs
+                                    val index = songs.indexOf(song).coerceAtLeast(0)
+                                    controller.playAll(CloudPlayback.toQueue(songs), index)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 为你推荐
+        val listSongs = when {
+            recommend.isNotEmpty() -> recommend
+            newSongs.isNotEmpty() -> newSongs
+            else -> emptyList()
+        }
+        item(key = "recommendTitle") {
+            SectionHeader(
+                title = "为你推荐",
+                subtitle = if (listSongs.isEmpty()) "云端暂无数据，展示本地歌曲" else "根据你的收听习惯生成",
+                dark = dark,
+            )
+        }
+
+        if (cloudEmpty) {
+            itemsIndexed(
+                localAudios.take(30),
+                key = { index, audio -> "local_${index}_${audio.id}" },
+            ) { _, audio ->
+                SongRow(
+                    title = audio.title,
+                    artist = audio.artist,
+                    coverUrl = audio.coverUrl,
+                    tailText = if (playback.current?.id == audio.id && playback.isPlaying) {
+                        "播放中"
+                    } else {
+                        formatDuration(audio.durationMs)
+                    },
+                    highlight = playback.current?.id == audio.id,
+                    dark = dark,
+                    onClick = {
+                        val index = localAudios.indexOfFirst { it.id == audio.id }
+                        controller.playAll(localAudios, if (index >= 0) index else 0)
+                    },
+                )
+            }
+        } else {
+            itemsIndexed(
+                listSongs.take(30),
+                key = { index, song -> "rec_${index}_${song.hash}" },
+            ) { index, song ->
+                val playingSong = playback.current
+                SongRow(
+                    title = song.name,
+                    artist = song.artist,
+                    coverUrl = song.cover,
+                    tailText = formatDuration(song.durationSec * 1000L),
+                    highlight = playingSong?.isCloud == true && playingSong.hash == song.hash && song.hash.isNotBlank(),
+                    dark = dark,
+                    onClick = {
+                        controller.playAll(CloudPlayback.toQueue(listSongs), index)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** 区块标题：主标题 + 说明 */
+@Composable
+private fun SectionHeader(
+    title: String,
+    subtitle: String,
+    dark: Boolean,
+) {
+    Column {
+        BasicText(
+            text = title,
+            style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = HyperOs4.title(dark)),
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            text = subtitle,
+            style = HyperOs4.caption(dark),
+        )
+    }
+}
+
+/** 状态提示卡（加载 / 失败） */
+@Composable
+private fun StateCard(
+    text: String,
+    dark: Boolean,
+    actionText: String? = null,
+    onAction: () -> Unit = {},
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(HyperOs4.ItemShape)
+            .background(HyperOs4.cardSubtle(dark))
+            .clickable(enabled = actionText != null) { onAction() }
+            .padding(horizontal = HyperOs4.CardPaddingH, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            text = text,
+            style = HyperOs4.itemSubtitle(dark),
+            modifier = Modifier.weight(1f),
+        )
+        if (actionText != null) {
+            Spacer(Modifier.width(10.dp))
+            BasicText(
+                text = actionText,
+                style = TextStyle(fontSize = 12.sp, color = HyperOs4.accentBlue(dark)),
+            )
         }
     }
 }
@@ -238,14 +388,13 @@ private fun HomeRecommendCard(
     subtitle: String,
     hint: String,
     darkBrush: Brush,
-    dark: Boolean,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
             .height(132.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .clip(HyperOs4.CardShape)
             .background(darkBrush)
             .clickable { onClick() }
             .padding(16.dp),
@@ -253,23 +402,147 @@ private fun HomeRecommendCard(
     ) {
         BasicText(
             text = title,
-            style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White),
+            style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = HyperOs4.onBrushTitle),
         )
         Column {
             BasicText(
                 text = subtitle,
-                style = TextStyle(fontSize = 12.sp, color = Color(0xCCFFFFFF)),
+                style = TextStyle(fontSize = 12.sp, color = HyperOs4.onBrushBody),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(4.dp))
             BasicText(
                 text = hint,
-                style = TextStyle(fontSize = 11.sp, color = Color(0x99FFFFFF)),
+                style = TextStyle(fontSize = 11.sp, color = HyperOs4.onBrushHint),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+/** 榜单卡：封面 + 榜单名 + 曲目数，点击加载并播放 */
+@Composable
+private fun RankCard(
+    rank: KugouApi.CloudRank,
+    loading: Boolean,
+    dark: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .width(104.dp)
+            .clip(HyperOs4.CardShape)
+            .clickable { onClick() },
+    ) {
+        RemoteCover(
+            url = rank.cover,
+            modifier = Modifier.size(104.dp),
+            cornerRadius = 14.dp,
+        )
+        Spacer(Modifier.height(8.dp))
+        BasicText(
+            text = rank.rankName,
+            style = TextStyle(fontSize = 13.sp, color = HyperOs4.title(dark)),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        BasicText(
+            text = if (loading) "加载中…" else "${rank.songCount} 首",
+            style = HyperOs4.caption(dark),
+            maxLines = 1,
+        )
+    }
+}
+
+/** 卡片族里的歌曲方块：封面 + 曲名 + 歌手 */
+@Composable
+private fun SongTile(
+    song: KugouApi.KugouSong,
+    dark: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .width(108.dp)
+            .clip(HyperOs4.CardShape)
+            .clickable { onClick() },
+    ) {
+        RemoteCover(
+            url = song.cover,
+            modifier = Modifier.size(108.dp),
+            cornerRadius = 14.dp,
+        )
+        Spacer(Modifier.height(8.dp))
+        BasicText(
+            text = song.name,
+            style = TextStyle(fontSize = 13.sp, color = HyperOs4.title(dark)),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        BasicText(
+            text = song.artist,
+            style = HyperOs4.caption(dark),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 列表行：封面 + 曲名 + 歌手 + 尾部时长/状态 */
+@Composable
+private fun SongRow(
+    title: String,
+    artist: String,
+    coverUrl: String?,
+    tailText: String,
+    highlight: Boolean,
+    dark: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(HyperOs4.ItemShape)
+            .background(HyperOs4.cardSubtle(dark))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RemoteCover(
+            url = coverUrl,
+            modifier = Modifier.size(44.dp),
+            cornerRadius = 10.dp,
+            iconSize = 18.dp,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            BasicText(
+                text = title,
+                style = TextStyle(
+                    fontSize = 14.sp,
+                    fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (highlight) HyperOs4.accent(dark) else HyperOs4.title(dark),
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            BasicText(
+                text = artist.ifBlank { "未知歌手" },
+                style = HyperOs4.caption(dark),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        BasicText(
+            text = tailText,
+            style = HyperOs4.caption(dark),
+        )
     }
 }
 

@@ -1,5 +1,7 @@
 package com.miuixmusic.player.ui.screens
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -23,21 +25,17 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -55,6 +53,7 @@ import com.miuixmusic.player.data.KugouApi
 import com.miuixmusic.player.ui.AppIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.miuixmusic.player.ui.theme.HyperOs4
 
 /**
  * 账号二级页。
@@ -71,11 +70,11 @@ fun AccountScreen(
 ) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
-    val background = if (dark) Color(0xFF121212) else Color(0xFFF7F7F8)
-    val titleColor = if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
-    val bodyColor = if (dark) Color(0xFFB8B8B8) else Color(0xFF6B6B6B)
-    val cardColor = if (dark) Color(0xFF1E1E1E) else Color(0xFFFFFFFF)
-    val accentColor = if (dark) Color(0xFF5B9BFF) else Color(0xFF2F6BFF)
+    val background = HyperOs4.background(dark)
+    val titleColor = HyperOs4.title(dark)
+    val bodyColor = HyperOs4.body(dark)
+    val cardColor = HyperOs4.card(dark)
+    val accentColor = HyperOs4.accentBlue(dark)
 
     var loggedIn by remember { mutableStateOf(KugouAccountStore.isLoggedIn(context)) }
     var userid by remember { mutableStateOf(KugouAccountStore.userid(context).orEmpty()) }
@@ -100,15 +99,20 @@ fun AccountScreen(
         nickname = KugouAccountStore.nickname(context).orEmpty()
     }
 
-    // 拉取 /v3/get_my_info 拿真实昵称，成功则落库，失败保留现状
+    // 拉取 /v3/get_my_info 拿真实昵称与头像，成功则落库，失败保留现状
     suspend fun refreshNickname() {
         val uid = KugouAccountStore.userid(context) ?: return
         val token = KugouAccountStore.token(context) ?: return
-        val name = runCatching {
-            KugouApi.userNickname(KugouAccountStore.device(context), uid, token)
+        val profile = runCatching {
+            KugouApi.userProfile(KugouAccountStore.device(context), uid, token)
         }.getOrNull() ?: return
-        KugouAccountStore.saveNickname(context, name)
-        nickname = name
+        // 昵称与头像同源（/v3/get_my_info），一次请求同时落库，避免两个接口口径不一致
+        val name = profile.nickname.orEmpty()
+        if (name.isNotBlank()) {
+            KugouAccountStore.saveNickname(context, name)
+            nickname = name
+        }
+        profile.avatar?.takeIf { it.isNotBlank() }?.let { KugouAccountStore.saveAvatar(context, it) }
     }
 
     // 已登录进入页面 / 登录成功（loggedIn、userid 变化）时刷新一次昵称
@@ -194,7 +198,7 @@ fun AccountScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(HyperOs4.CardShape)
                         .background(cardColor),
                 ) {
                     InfoRow("用户 ID", userid.ifBlank { "-" }, dark, titleColor, bodyColor)
@@ -302,7 +306,7 @@ private fun LoginChannelButton(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(HyperOs4.CardShape)
             .background(cardColor)
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -403,8 +407,8 @@ private fun KugouScanDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(if (dark) Color(0xFF1E1E1E) else Color.White)
+                .clip(HyperOs4.CardShape)
+                .background(HyperOs4.card(dark))
                 .padding(horizontal = 22.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -413,14 +417,14 @@ private fun KugouScanDialog(
                 style = TextStyle(
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (dark) Color(0xFFF2F2F2) else Color(0xFF1A1A1A),
+                    color = HyperOs4.title(dark),
                 ),
             )
             Spacer(Modifier.height(16.dp))
             Box(
                 modifier = Modifier
                     .size(184.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(HyperOs4.CardShape)
                     .background(Color.White),
                 contentAlignment = Alignment.Center,
             ) {
@@ -435,7 +439,7 @@ private fun KugouScanDialog(
                 } else {
                     BasicText(
                         text = "二维码加载中…",
-                        style = TextStyle(fontSize = 13.sp, color = Color(0xFF8A8A8A)),
+                        style = TextStyle(fontSize = 13.sp, color = HyperOs4.hint(dark)),
                     )
                 }
             }
@@ -444,7 +448,7 @@ private fun KugouScanDialog(
                 text = tip,
                 style = TextStyle(
                     fontSize = 12.sp,
-                    color = if (dark) Color(0xFFA8A8A8) else Color(0xFF7A7A7A),
+                    color = HyperOs4.body(dark),
                 ),
             )
             Spacer(Modifier.height(18.dp))
@@ -453,8 +457,8 @@ private fun KugouScanDialog(
                     modifier = Modifier
                         .weight(1f)
                         .height(42.dp)
-                        .clip(RoundedCornerShape(21.dp))
-                        .background(if (dark) Color(0xFF2C2C2C) else Color(0xFFF1F2F4))
+                        .clip(HyperOs4.PillShape)
+                        .background(HyperOs4.cardSubtle(dark))
                         .clickable { refreshKey += 1 },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -463,7 +467,7 @@ private fun KugouScanDialog(
                         style = TextStyle(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (dark) Color(0xFFE5E5E5) else Color(0xFF333333),
+                            color = HyperOs4.bodyStrong(dark),
                         ),
                     )
                 }
@@ -471,8 +475,8 @@ private fun KugouScanDialog(
                     modifier = Modifier
                         .weight(1f)
                         .height(42.dp)
-                        .clip(RoundedCornerShape(21.dp))
-                        .background(if (dark) Color(0xFF2C2C2C) else Color(0xFFF1F2F4))
+                        .clip(HyperOs4.PillShape)
+                        .background(HyperOs4.cardSubtle(dark))
                         .clickable { onDismiss() },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -481,7 +485,7 @@ private fun KugouScanDialog(
                         style = TextStyle(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (dark) Color(0xFFE5E5E5) else Color(0xFF333333),
+                            color = HyperOs4.bodyStrong(dark),
                         ),
                     )
                 }
@@ -537,7 +541,7 @@ private fun InfoDivider(dark: Boolean) {
             .fillMaxWidth()
             .padding(start = 16.dp)
             .height(0.6.dp)
-            .background(if (dark) Color(0xFF2E2E2E) else Color(0xFFEDEDED)),
+            .background(HyperOs4.cardSubtle(dark)),
     )
 }
 
@@ -554,17 +558,17 @@ private fun ActionButton(
     val bg = when {
         filled && enabled -> accentColor
         filled -> accentColor.copy(alpha = 0.5f)
-        else -> if (dark) Color(0xFF2A2A2A) else Color(0xFFF0F1F3)
+        else -> HyperOs4.cardSubtle(dark)
     }
     val fg = when {
         filled -> Color.White
-        else -> if (dark) Color(0xFFE5E5E5) else Color(0xFF333333)
+        else -> HyperOs4.bodyStrong(dark)
     }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(46.dp)
-            .clip(RoundedCornerShape(23.dp))
+            .clip(HyperOs4.PillShape)
             .background(bg)
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
@@ -587,16 +591,12 @@ fun LoginCard(
     nickname: String? = null,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(28.dp)
-    val brush = if (dark) {
-        Brush.linearGradient(listOf(Color(0xFF2C2C2F), Color(0xFF3E3E43)))
-    } else {
-        Brush.linearGradient(listOf(Color(0xFFE6EBF2), Color(0xFFF8FAFC)))
-    }
-    val titleColor = if (dark) Color(0xFFF2F2F2) else Color(0xFF1A1A1A)
-    val subColor = if (dark) Color(0xFFA6A6A6) else Color(0xFF7C7C7C)
-    val avatarBg = if (dark) Color(0x26FFFFFF) else Color(0x14000000)
-    val avatarTint = if (dark) Color(0xFFE8E8E8) else Color(0xFF5F6368)
+    val shape = HyperOs4.CardShape
+    val brush = HyperOs4.loginBrush(dark)
+    val titleColor = HyperOs4.title(dark)
+    val subColor = HyperOs4.body(dark)
+    val avatarBg = HyperOs4.avatarBg(dark)
+    val avatarTint = HyperOs4.avatarTint(dark)
     val loggedIn = !nickname.isNullOrBlank()
 
     Row(

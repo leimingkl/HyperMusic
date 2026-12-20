@@ -726,7 +726,9 @@ object KugouApi {
                 LoginAccount(
                     userid = uid,
                     nickname = firstString(item, "nickname", "user_name", "name").takeIf { it.isNotBlank() },
-                    avatar = firstString(item, "avatar", "pic", "img", "imgurl").takeIf { it.isNotBlank() },
+                    // 头像地址同样走归一化：补 https、替换 {size} 占位，避免多账号列表里的头像 404
+                    avatar = KugouImageUrls.avatar(firstString(item, "avatar", "pic", "img", "imgurl"))
+                        .takeIf { it.isNotBlank() },
                 )
             )
         }
@@ -1168,18 +1170,58 @@ object KugouApi {
         )
     }
 
+    /** 账号资料：昵称 + 头像，供账号页 / 我的页展示 */
+    data class UserProfile(val nickname: String?, val avatar: String?)
+
     /**
-     * 账号昵称。字段口径对齐 md3Music `kugou_models.dart` 的 `KugouUserDetail.fromJson`：
-     * `data = json['data'] ?? json`；`nickname = data['nickname'] ?? data['username'] ?? data['name']`。
-     * 取不到或为空返回 null，由调用方回退本地文案。
+     * 账号资料（昵称 + 头像）。
+     *
+     * 字段口径对齐 md3Music `kugou_models.dart` 的 `KugouUserDetail.fromJson`：
+     * `data = json['data'] ?? json`，昵称取 `nickname / username / name`，头像取 `pic / avatar / img / imgurl`。
+     * 另外兼容上游把资料再嵌一层（`user_info` / `base_info` / `account`）的形态，
+     * 以及 `/v3/get_my_info` 不同版本把字段放在顶层的情况。
      */
-    suspend fun userNickname(device: Device, userid: String, token: String): String? {
+    suspend fun userProfile(device: Device, userid: String, token: String): UserProfile? {
         val json = userDetail(device, userid, token) ?: return null
         val data = json.optJSONObject("data") ?: json
-        return firstString(data, "nickname", "username", "name").takeIf { it.isNotBlank() }
+        val holder = optObject(data, "user_info", "userInfo", "base_info", "baseInfo", "account", "info") ?: data
+        val nickname = firstString(holder, "nickname", "username", "nick_name", "uname", "name")
+            .ifBlank { firstString(data, "nickname", "username", "nick_name", "uname", "name") }
+            .ifBlank { firstString(json, "nickname", "username", "name") }
+        val avatar = KugouImageUrls.avatar(
+            firstString(holder, "pic", "avatar", "img", "imgurl", "headimg", "head_url")
+                .ifBlank { firstString(data, "pic", "avatar", "img", "imgurl", "headimg", "head_url") }
+                .ifBlank { firstString(json, "pic", "avatar", "img", "imgurl") }
+        )
+        if (nickname.isBlank() && avatar.isBlank()) return null
+        return UserProfile(
+            nickname = nickname.takeIf { it.isNotBlank() },
+            avatar = avatar.takeIf { it.isNotBlank() },
+        )
     }
 
-    /** 概念版会员到期时间（md3Music user.rs handle_vip_detail） */
+    /**
+     * 账号昵称。取不到或为空返回 null，由调用方回退本地文案。
+     */
+    suspend fun userNickname(device: Device, userid: String, token: String): String? =
+        userProfile(device, userid, token)?.nickname
+
+    /**
+     * 账号头像地址（已归一化为 https 可直接加载的完整地址）。取不到返回 null。
+     */
+    suspend fun userAvatar(device: Device, userid: String, token: String): String? =
+        userProfile(device, userid, token)?.avatar
+
+    /**
+     * 会员到期时间（md3Music user.rs `handle_vip_detail` → GET /v1/get_union_vip?busi_type=concept）。
+     *
+     * 该接口返回「总开关 + 分业务线列表」，并没有顶层 `vip_end_time`：
+     * `data.busi_vip[]`，每项含 `product_type`（`tvip` / `svip`）、`is_vip`、
+     * `vip_begin_time`、`vip_end_time`；Dart 侧 `KugouUserVipDetail.fromJson` 的做法是
+     * 遍历列表、跳过 `is_vip != 1` 的项，取所有有效会员里最晚的到期时间（签到赠送的短期
+     * 会员不能覆盖已购买的长期会员）。旧实现只读 `data` 顶层字段，因此恒为 null，
+     * 这是「VIP 到期时间获取不到」的直接原因。
+     */
     suspend fun unionVipEnd(device: Device, userid: String, token: String): String? {
         val params = baseParams(device, userid, token).apply { put("busi_type", "concept") }
         val json = send(
@@ -1191,11 +1233,52 @@ object KugouApi {
             userid = userid,
             token = token,
         ) ?: return null
-        val data = json.optJSONObject("data") ?: return null
-        val keys = listOf("vip_end_time", "end_time", "vip_end", "expire_time")
+        val data = json.optJSONObject("data") ?: json
+        return pickVipEnd(data) ?: pickVipEnd(json)
+    }
+
+    /** 在会员列表容器里取最晚的有效到期时间；无有效项时退回字符串最大项 */
+    private fun pickVipEnd(node: JSONObject): String? {
+        val containers = listOf(
+            "busi_vip",
+            "busi_vip_list",
+            "main_vip_list",
+            "union_vip",
+            "vip_list",
+            "list",
+            "info",
+        )
+        var activeEnd = ""
+        var anyEnd = ""
+        for (key in containers) {
+            val array = node.optJSONArray(key) ?: continue
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val end = firstString(item, "vip_end_time", "end_time", "vip_end", "expire_time", "expire")
+                if (end.isBlank()) continue
+                if (end > anyEnd) anyEnd = end
+                if (isVipActive(item) && end > activeEnd) activeEnd = end
+            }
+        }
+        if (activeEnd.isNotBlank()) return activeEnd
+        if (anyEnd.isNotBlank()) return anyEnd
+        // 兼容扁平结构：data 顶层直接给到期字段
+        val flat = firstString(node, "vip_end_time", "end_time", "vip_end", "expire_time")
+        return flat.takeIf { it.isNotBlank() }
+    }
+
+    /** 会员项是否有效：`is_vip == 1`；字段缺失时按有效处理（部分业务线不返回该字段） */
+    private fun isVipActive(item: JSONObject): Boolean {
+        if (!item.has("is_vip")) return true
+        return item.optInt("is_vip", 0) == 1
+    }
+
+    /** 多候选 key 取嵌套对象 */
+    private fun optObject(json: JSONObject?, vararg keys: String): JSONObject? {
+        if (json == null) return null
         for (key in keys) {
-            val value = data.optString(key)
-            if (value.isNotBlank()) return value
+            val value = json.optJSONObject(key)
+            if (value != null) return value
         }
         return null
     }
@@ -1971,9 +2054,11 @@ object KugouApi {
             "duration",
             "Duration",
         ).let { if (it > 0) it else optInt(audioInfo, 0, "timelength", "duration") }
-        val cover = optText(json, "sizable_cover", "img", "cover_url", "cover")
-            .ifBlank { optText(albumInfo, "sizable_cover", "img", "cover") }
-            .ifBlank { optText(transParam, "union_cover", "cover") }
+        // 封面统一走 KugouImageUrls：补 https、替换 {size} 尺寸占位、修正旧图片域。
+        // 上游常见形态 stdmusic/{size}/xxx.jpg 原样下发给图片加载层必然 404。
+        val cover = KugouImageUrls.cover(optText(json, "sizable_cover", "img", "cover_url", "cover"))
+            .ifBlank { KugouImageUrls.cover(optText(albumInfo, "sizable_cover", "img", "cover")) }
+            .ifBlank { KugouImageUrls.unionCover(optText(transParam, "union_cover", "cover")) }
         // 取播放地址所需的标识：顶层缺失时从 audio_info / album_info 兜底
         val hash = optText(json, "hash")
             .ifBlank { optText(audioInfo, "hash") }
@@ -2098,6 +2183,7 @@ object KugouApi {
         xRouter: String? = null,
         signed: Boolean = true,
         withDeviceIdentity: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): JSONObject? {
         val bytes = sendBytes(
             method = method,
@@ -2111,6 +2197,7 @@ object KugouApi {
             xRouter = xRouter,
             signed = signed,
             withDeviceIdentity = withDeviceIdentity,
+            extraHeaders = extraHeaders,
         )
         val text = bytes?.toString(Charsets.UTF_8).orEmpty()
         return if (text.isBlank()) null else runCatching { JSONObject(text) }.getOrNull()
@@ -2131,6 +2218,7 @@ object KugouApi {
         xRouter: String? = null,
         signed: Boolean = true,
         withDeviceIdentity: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): ByteArray? = withContext(Dispatchers.IO) {
         if (!params.containsKey("clienttime")) {
             params["clienttime"] = nowSeconds().toString()
@@ -2157,6 +2245,9 @@ object KugouApi {
                 setRequestProperty("kg-rf", KG_RF)
                 setRequestProperty("Cookie", cookieHeader(device, userid, token, withDeviceIdentity))
                 if (!xRouter.isNullOrBlank()) setRequestProperty("x-router", xRouter)
+                for ((name, value) in extraHeaders) {
+                    if (name.isNotBlank()) setRequestProperty(name, value)
+                }
             }
             if (body != null) {
                 conn.doOutput = true
@@ -2193,6 +2284,268 @@ object KugouApi {
         } catch (e: Exception) {
             ""
         }
+    }
+
+    // ==================== 发现页云端数据（md3Music home.rs / discovery_card.rs / rank.rs / newsong.rs） ====================
+
+    /** 云端榜单条目（rank.rs handle_list → /ocean/v6/rank/list） */
+    data class CloudRank(val rankId: Int, val rankName: String, val cover: String?, val songCount: Int)
+
+    /** 发现页推荐卡片（discovery_card.rs build_sub） */
+    data class DiscoveryCard(val cardId: Int, val module: String, val songs: List<KugouSong>)
+
+    /**
+     * 首页发现 / 为你推荐：POST /homediscoverrec/v1/client/home_discover_rec
+     *
+     * 对齐 home.rs：走默认网关、不加 x-router；`clientver` 必须覆盖为 20809，
+     * 概念版默认值 11440 会被上游静默判为不支持（返回空 data 而不报错）。
+     */
+    suspend fun homeDiscover(
+        device: Device,
+        userid: String,
+        token: String,
+        pagesize: Int = 4,
+        page: Int = 0,
+    ): List<KugouSong> {
+        val params = baseParams(device, userid, token).apply {
+            put("clientver", "20809")
+            put("module_key", "home_discover_rec")
+            put("module_id", "1")
+            put("area_code", "1")
+            put("platform", "android")
+            if (page > 0) put("page", page.toString())
+        }
+        val goKyExtra = JSONArray()
+            .put(JSONObject().put("network", "2"))
+            .put(JSONObject().put("play_mode", "2"))
+            .put(JSONObject().put("no_mv_ret", "1"))
+        val body = JSONObject()
+            .put("support", "only_song")
+            .put("userid", userid.toLongOrNull() ?: 0L)
+            .put("recall_type", "song")
+            .put("today_play_num", 0)
+            .put("pagesize", pagesize)
+            .put("go_ky_extra", goKyExtra)
+            .toString()
+        val json = send(
+            method = "POST",
+            url = "$HOST_GATEWAY/homediscoverrec/v1/client/home_discover_rec",
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+        ) ?: return emptyList()
+        return songListOf(json)
+    }
+
+    /**
+     * 新歌速递：POST /musicadservice/container/v1/newsong_publish
+     *
+     * 对齐 top.rs handle_song：rank_id 即榜单类型（默认 21608 为新歌榜），
+     * body 走 page / pagesize / tags，tags 为空数组表示不过滤。
+     */
+    suspend fun newSongs(
+        device: Device,
+        userid: String,
+        token: String,
+        type: Int = 21608,
+        page: Int = 1,
+        pagesize: Int = 30,
+    ): List<KugouSong> {
+        val params = baseParams(device, userid, token)
+        val body = JSONObject()
+            .put("rank_id", type)
+            .put("userid", userid.toLongOrNull() ?: 0L)
+            .put("page", page)
+            .put("pagesize", pagesize)
+            .put("tags", JSONArray())
+            .toString()
+        val json = send(
+            method = "POST",
+            url = "$HOST_GATEWAY/musicadservice/container/v1/newsong_publish",
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+        ) ?: return emptyList()
+        return songListOf(json)
+    }
+
+    /**
+     * 榜单目录：GET /ocean/v6/rank/list?plat=2&withsong=1&parentid=0
+     *
+     * 对齐 rank.rs handle_list；封面字段在列表里叫 imgurl / img_9 / banner_9，需单独归一化。
+     */
+    suspend fun rankList(device: Device, userid: String, token: String): List<CloudRank> {
+        val params = baseParams(device, userid, token).apply {
+            put("plat", "2")
+            put("withsong", "1")
+            put("parentid", "0")
+        }
+        val json = send(
+            method = "GET",
+            url = "$HOST_GATEWAY/ocean/v6/rank/list",
+            params = params,
+            body = null,
+            device = device,
+            userid = userid,
+            token = token,
+        ) ?: return emptyList()
+        val data = json.optJSONObject("data") ?: json
+        val array = listOf("info", "list", "ranks")
+            .mapNotNull { data.optJSONArray(it) }
+            .firstOrNull() ?: return emptyList()
+        val result = mutableListOf<CloudRank>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val rankId = optInt(item, 0, "rankid", "id", "rank_id")
+            val name = optText(item, "rankname", "name")
+            if (rankId <= 0 || name.isBlank()) continue
+            result.add(
+                CloudRank(
+                    rankId = rankId,
+                    rankName = name,
+                    cover = KugouImageUrls.cover(
+                        optText(item, "imgurl", "img_9", "banner_9", "bannerurl", "cover_url", "ImgUrl")
+                    ).takeIf { it.isNotBlank() },
+                    songCount = optInt(item, 0, "songcount", "song_count"),
+                )
+            )
+        }
+        return result
+    }
+
+    /**
+     * 榜单歌曲：POST /openapi/kmr/v2/rank/audio
+     *
+     * 对齐 rank.rs handle_audio，上游会把歌曲字段重塑成扁平结构（songname / author_name / hash /
+     * sizable_cover），[parseSong] 已能直接解析。
+     */
+    suspend fun rankSongs(
+        device: Device,
+        userid: String,
+        token: String,
+        rankId: Int,
+        page: Int = 1,
+        pagesize: Int = 30,
+    ): List<KugouSong> {
+        val params = baseParams(device, userid, token)
+        val body = JSONObject()
+            .put("show_portrait_mv", 1)
+            .put("show_type_total", 1)
+            .put("filter_original_remarks", 1)
+            .put("area_code", "1")
+            .put("pagesize", pagesize)
+            .put("rank_cid", rankId.toString())
+            .put("type", 1)
+            .put("page", page)
+            .put("rank_id", rankId.toString())
+            .toString()
+        val json = send(
+            method = "POST",
+            url = "$HOST_GATEWAY/openapi/kmr/v2/rank/audio",
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+            extraHeaders = mapOf("kg-tid", "369"),
+        ) ?: return emptyList()
+        return songListOf(json)
+    }
+
+    /**
+     * 发现页推荐卡片：GET /youth/v1/song/single_card_recommend
+     *
+     * 对齐 discovery_card.rs 的「单曲类卡片」分支：概念版身份 appid=3116 / clientver=11621，
+     * 携带 ver=v2、module_id=1、card_id 与 pagesize；3004 / 3006 上游限制 pagesize 为 10。
+     * 余下形态（频道 3104 / 长音频 3105 / 实验室 3106 / AI 3107）body 结构不同，当前不在此封装。
+     */
+    suspend fun discoveryCard(
+        device: Device,
+        userid: String,
+        token: String,
+        cardId: Int,
+        pagesize: Int = 30,
+    ): DiscoveryCard? {
+        val module = cardModule(cardId) ?: return null
+        val size = if (cardId == 3004 || cardId == 3006) minOf(pagesize, 10) else pagesize
+        val params = baseParams(device, userid, token).apply {
+            put("clientver", "11621")
+            put("area_code", "1")
+            put("platform", "android")
+            put("ver", "v2")
+            put("module_id", "1")
+            put("card_id", cardId.toString())
+            put("pagesize", size.toString())
+        }
+        val json = send(
+            method = "GET",
+            url = "$HOST_GATEWAY/youth/v1/song/single_card_recommend",
+            params = params,
+            body = null,
+            device = device,
+            userid = userid,
+            token = token,
+        ) ?: return null
+        return DiscoveryCard(cardId = cardId, module = module, songs = songListOf(json))
+    }
+
+    /** 卡片 id → 上游模块键（discovery_card.rs card_module） */
+    fun cardModule(cardId: Int): String? = when (cardId) {
+        3001 -> "y_song_module_1"
+        3004 -> "y_song_module_4"
+        3005 -> "y_song_module_5"
+        3006 -> "y_song_module_6"
+        3007 -> "y_song_module_7"
+        3014 -> "y_song_module_14"
+        3032 -> "y_song_module_32"
+        3101 -> "y_hot"
+        3102 -> "y_tag"
+        3103 -> "y_style"
+        3104 -> "y_channel"
+        3105 -> "y_longaudio"
+        3106 -> "y_lab"
+        3107 -> "y_aisong"
+        else -> null
+    }
+
+    /**
+     * 防御式歌曲列表解析（对齐 Dart `parseHomeDiscoverSongs`）：
+     * `data` 可能直接是数组，也可能再裹一层 `song_list / songs / list / info / data / items`；
+     * 单个条目解析失败只跳过该条，不影响同批其它歌曲。
+     */
+    private fun songListOf(json: JSONObject): List<KugouSong> {
+        val arrays = mutableListOf<JSONArray>()
+        fun take(value: Any?) {
+            when (value) {
+                is JSONArray -> arrays.add(value)
+                is JSONObject -> {
+                    for (key in listOf("song_list", "songs", "list", "info", "data", "items", "songlist")) {
+                        val inner = value.opt(key)
+                        if (inner is JSONArray) {
+                            arrays.add(inner)
+                            return
+                        }
+                    }
+                }
+            }
+        }
+        take(json.opt("data"))
+        take(json.opt("result"))
+        take(json.opt("info"))
+        if (arrays.isEmpty()) take(json)
+        val songs = mutableListOf<KugouSong>()
+        for (array in arrays) {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val song = runCatching { parseSong(item) }.getOrNull() ?: continue
+                songs.add(song)
+            }
+        }
+        return songs
     }
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
