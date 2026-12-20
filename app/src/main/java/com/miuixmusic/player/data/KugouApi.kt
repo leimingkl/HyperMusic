@@ -2451,7 +2451,7 @@ object KugouApi {
             device = device,
             userid = userid,
             token = token,
-            extraHeaders = mapOf("kg-tid", "369"),
+            extraHeaders = mapOf("kg-tid" to "369"),
         ) ?: return emptyList()
         return songListOf(json)
     }
