@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,8 @@ import androidx.compose.ui.unit.sp
 import com.miuixmusic.player.data.KugouAccountStore
 import com.miuixmusic.player.data.KugouApi
 import com.miuixmusic.player.data.MyPlaylistStore
+import com.miuixmusic.player.player.CloudPlayback
+import com.miuixmusic.player.player.PlaybackController
 import com.miuixmusic.player.ui.AppIcons
 import kotlinx.coroutines.launch
 
@@ -334,6 +337,35 @@ private fun PlaylistDetail(
     var reloadTick by remember(playlist.id, playlist.listId) { mutableIntStateOf(0) }
     var notice by remember(playlist.id, playlist.listId) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val controller = remember { PlaybackController.get(context) }
+    val playState by controller.state.collectAsState()
+    val playError by controller.lastError.collectAsState()
+
+    // 取地址 / 播放失败：Toast 明确告知，不静默失败
+    LaunchedEffect(playError) {
+        val message = playError ?: return@LaunchedEffect
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        controller.clearError()
+    }
+
+    /** 点击歌曲：取播放地址交给播放器；失败给出可见提示 */
+    fun playSong(song: KugouApi.KugouSong) {
+        if (!KugouAccountStore.isLoggedIn(context)) {
+            Toast.makeText(context, "请先登录酷狗概念版账号", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (song.hash.isBlank()) {
+            Toast.makeText(context, "该歌曲缺少播放标识，无法在线播放", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val playable = songs.filter { it.hash.isNotBlank() }
+        if (playable.isEmpty()) {
+            Toast.makeText(context, "该歌单暂无可播放的歌曲", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val startIndex = playable.indexOfFirst { it.hash == song.hash }.coerceAtLeast(0)
+        controller.playCloud(CloudPlayback.toQueue(playable), startIndex)
+    }
 
     // 详情内返回：回到歌单列表，而不是退出整个「我的」二级页
     BackHandler { onBackToList() }
@@ -446,7 +478,15 @@ private fun PlaylistDetail(
                         }
                     }
                     items(songs) { song ->
-                        SongRow(song = song, cardColor = cardColor)
+                        val playingThis = playState.current?.isCloud == true &&
+                            playState.current?.hash == song.hash
+                        SongRow(
+                            song = song,
+                            cardColor = cardColor,
+                            isCurrent = playingThis,
+                            isPlaying = playingThis && playState.isPlaying,
+                            onClick = { playSong(song) },
+                        )
                     }
                     if (songs.isNotEmpty() && !endReached) {
                         item {
@@ -477,9 +517,13 @@ private fun PlaylistDetail(
 private fun SongRow(
     song: KugouApi.KugouSong,
     cardColor: Color,
+    isCurrent: Boolean = false,
+    isPlaying: Boolean = false,
+    onClick: () -> Unit = {},
 ) {
     val dark = isSystemInDarkTheme()
-    val itemColor = if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
+    val accentColor = if (dark) Color(0xFF3ED0AB) else Color(0xFF26A98B)
+    val itemColor = if (isCurrent) accentColor else if (dark) Color(0xFFEDEDED) else Color(0xFF1A1A1A)
     val bodyColor = if (dark) Color(0xFF8F8F8F) else Color(0xFF8A8F98)
 
     Row(
@@ -487,6 +531,7 @@ private fun SongRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(cardColor)
+            .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -506,6 +551,13 @@ private fun SongRow(
                 style = TextStyle(fontSize = 11.sp, color = bodyColor),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (isCurrent) {
+            Spacer(Modifier.width(8.dp))
+            BasicText(
+                text = if (isPlaying) "正在播放" else "已暂停",
+                style = TextStyle(fontSize = 11.sp, color = accentColor),
             )
         }
     }

@@ -49,6 +49,7 @@ fun MiniPlayer(
     val context = LocalContext.current
     val controller = remember { PlaybackController.get(context) }
     val state by controller.state.collectAsState()
+    val error by controller.lastError.collectAsState()
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -63,6 +64,7 @@ fun MiniPlayer(
             current = current,
             state = state,
             controller = controller,
+            error = error,
             onOpenPlayer = onOpenPlayer,
             modifier = modifier,
         )
@@ -74,6 +76,7 @@ private fun MiniPlayerBar(
     current: LocalAudio,
     state: PlaybackState,
     controller: PlaybackController,
+    error: String?,
     onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -84,6 +87,7 @@ private fun MiniPlayerBar(
     val trackColor = if (dark) Color(0x33FFFFFF) else Color(0x1F000000)
     val dividerColor = if (dark) Color(0x1FFFFFFF) else Color(0x12000000)
     val accentColor = if (dark) Color(0xFF3ED0AB) else Color(0xFF26A98B)
+    val errorColor = if (dark) Color(0xFFFF8A80) else Color(0xFFD93636)
 
     var barWidth by remember { mutableIntStateOf(1) }
     val rawProgress = if (state.durationMs > 0) {
@@ -121,10 +125,13 @@ private fun MiniPlayerBar(
                     )
                     Spacer(Modifier.height(2.dp))
                     BasicText(
-                        text = "${current.artist} · ${formatDuration(state.positionMs)} / ${formatDuration(state.durationMs)}",
+                        text = error ?: "${current.artist} · ${formatDuration(state.positionMs)} / ${formatDuration(state.durationMs)}",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(fontSize = 11.sp, color = hintColor),
+                        style = TextStyle(
+                            fontSize = 11.sp,
+                            color = if (error != null) errorColor else hintColor,
+                        ),
                     )
                 }
                 Spacer(Modifier.width(8.dp))

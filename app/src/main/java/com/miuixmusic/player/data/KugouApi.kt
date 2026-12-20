@@ -47,6 +47,35 @@ object KugouApi {
     /** 云歌单服务路由：用户歌单列表 / 歌单歌曲（md3Music user.rs、playlist.rs 的 x-router） */
     const val ROUTER_CLOUD_LIST = "cloudlist.service.kugou.com"
 
+    // ==================== 播放地址常量（对齐 md3Music song_url_new.rs） ====================
+
+    /** 取播放地址的签名盐（md3Music helper.rs SIGN_KEY_STR） */
+    private const val SIGN_KEY_STR = "185672dd44712f60bb1736df5a377e82"
+
+    /** 播放地址上游主机：/v6/priv_url */
+    const val HOST_TRACKER = "https://tracker.kugou.com"
+
+    /**
+     * 质量档位顺序表。
+     *
+     * 上游响应 `data.url` 是与该顺序一一对应的地址数组，下标即档位；
+     * 后续缓存任务按档位取地址时同样依赖这个顺序。
+     */
+    val QUALITIES = listOf(
+        "128",
+        "320",
+        "flac",
+        "high",
+        "multitrack",
+        "viper_atmos",
+        "viper_tape",
+        "viper_clear",
+        "super",
+    )
+
+    /** 默认取地址档位；缓存任务可按档位替换 */
+    const val QUALITY_DEFAULT = "128"
+
     // ==================== 登录链路常量（对齐 rust login.rs / misc.rs） ====================
 
     /** login.rs: /v7/login_by_verifycode 上游主机 */
@@ -1249,13 +1278,42 @@ object KugouApi {
         val requestListId: String get() = listId.ifBlank { id }
     }
 
-    /** 歌单内歌曲（仅保留列表展示所需字段） */
+    /** 歌单内歌曲（列表展示字段 + 取播放地址所需标识） */
     data class KugouSong(
         val name: String,
         val artist: String,
         /** 时长（秒），上游毫秒值已归一化 */
         val durationSec: Int,
         val cover: String?,
+        /** 文件 hash（md5），取播放地址必需 */
+        val hash: String = "",
+        /** 音频 id（album_audio_id），与 hash 一起参与取地址 */
+        val albumAudioId: Long = 0L,
+        /** 专辑 id */
+        val albumId: String = "",
+        /** 专辑名，播放详情页展示 */
+        val album: String = "",
+    )
+
+    /**
+     * 播放地址结果。
+     *
+     * 对齐 md3Music song_url_new.rs：返回实际命中的档位地址与码率信息，
+     * 同时保留上游全档位地址列表，供后续缓存任务按档位落盘复用。
+     */
+    data class KugouSongUrl(
+        /** 可直接交给 ExoPlayer 的播放地址 */
+        val url: String,
+        /** 实际命中的质量档位，可能因回退与请求档位不同 */
+        val quality: String,
+        /** 实际码率（kbps），由 fileSize*8/timeLength 反算，取不到时为 0 */
+        val bitrateKbps: Int,
+        /** 文件字节数（缓存任务用） */
+        val fileSize: Long,
+        /** 时长（秒，缓存任务用） */
+        val durationSec: Int,
+        /** 上游返回的全部档位地址，下标同 [QUALITIES]，空串表示该档位不可用 */
+        val urlList: List<String>,
     )
 
     /**
@@ -1408,6 +1466,173 @@ object KugouApi {
         )
     }
 
+    // ==================== 云端播放：取播放地址 ====================
+
+    /**
+     * 获取云端歌曲播放地址（对齐 md3Music song_url_new.rs → POST /v6/priv_url）。
+     *
+     * 请求约定：
+     * - query：复用 [baseParams] + token/userid，签名与公共头由 [send] 统一处理
+     * - body：area_code=1、behavior=play、qualities（档位顺序表）、resource
+     *   （hash / album_audio_id / collect_list_id / collect_time / id=0 / page_id=1 / type=audio）、
+     *   token、userid、vip、tracker_param（含 md5 追踪签名）
+     * - 响应：data 可能是对象或数组，其 url 是与 [QUALITIES] 同序的地址数组；
+     *   按目标档位取下标，取不到则向前回退，全空视为失败
+     *
+     * 任意失败（未登录 / 无版权 / 网络 / 解析）返回 null，不抛异常，由调用方给出可见提示。
+     * [quality] 参数即「按质量档位取地址」的入口，后续缓存任务可直接传入目标档位复用。
+     */
+    suspend fun songPlayUrl(
+        device: Device,
+        userid: String?,
+        token: String?,
+        hash: String,
+        albumAudioId: Long = 0L,
+        quality: String = QUALITY_DEFAULT,
+        collectListId: Long = 3L,
+    ): KugouSongUrl? {
+        val realHash = hash.trim()
+        if (realHash.isEmpty()) return null
+        val uid = userid?.takeIf { it.isNotBlank() } ?: "0"
+        val tokenText = token.orEmpty()
+        val clienttimeMs = nowSeconds() * 1000L
+        val resource = JSONObject().apply {
+            if (albumAudioId > 0L) put("album_audio_id", albumAudioId)
+            put("collect_list_id", collectListId.toString())
+            put("collect_time", clienttimeMs)
+            put("hash", realHash)
+            put("id", 0)
+            put("page_id", 1)
+            put("type", "audio")
+        }
+        // 对齐 song_url_new.rs：key = md5(hash + 固定串 + appid + mid + userid)
+        val mid = device.mid.ifBlank { "undefined" }
+        val trackerParam = JSONObject()
+            .put("all_m", 1)
+            .put("auth", "")
+            .put("is_free_part", 0)
+            .put("key", md5(realHash + SIGN_KEY_STR + APPID + mid + uid))
+            .put("module_id", 0)
+            .put("need_climax", 1)
+            .put("need_xcdn", 1)
+            .put("open_time", "")
+            .put("pid", "411")
+            .put("pidversion", "3001")
+            .put("priv_vip_type", "6")
+            .put("viptoken", tokenText)
+        val qualities = JSONArray()
+        QUALITIES.forEach { qualities.put(it) }
+        val body = JSONObject()
+            .put("area_code", "1")
+            .put("behavior", "play")
+            .put("qualities", qualities)
+            .put("resource", resource)
+            .put("token", tokenText)
+            .put("tracker_param", trackerParam)
+            .put("userid", uid)
+            .put("vip", if (tokenText.isBlank()) 0 else 6)
+            .toString()
+        val params = baseParams(device, userid, token)
+        val json = send(
+            method = "POST",
+            url = "$HOST_TRACKER/v6/priv_url",
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+        ) ?: return null
+        return parseSongUrl(json, quality)
+    }
+
+    /** 解析取地址响应：按目标档位取 url，缺失则向前回退，并反算实际码率 */
+    private fun parseSongUrl(json: JSONObject, quality: String): KugouSongUrl? {
+        val data = json.optJSONObject("data")
+            ?: json.optJSONArray("data")?.optJSONObject(0)
+            ?: json
+        val urlList = songUrlCandidates(data)
+        if (urlList.isEmpty()) return null
+        val targetIndex = QUALITIES.indexOf(quality).let { if (it >= 0) it else 0 }
+        var hitIndex = -1
+        var cursor = targetIndex.coerceAtMost(urlList.lastIndex)
+        while (cursor >= 0) {
+            if (urlList.getOrNull(cursor)?.isNotBlank() == true) {
+                hitIndex = cursor
+                break
+            }
+            cursor -= 1
+        }
+        if (hitIndex < 0) hitIndex = urlList.indexOfFirst { it.isNotBlank() }
+        if (hitIndex < 0) return null
+        val url = urlList[hitIndex]
+        val fileSize = optLong(data, 0L, "fileSize", "file_size", "filesize")
+        val durationSec = normalizeDurationSec(
+            optInt(data, 0, "timeLength", "time_length", "timelength", "duration"),
+        )
+        val rawBitRate = optInt(data, 0, "bitRate", "bit_rate", "bitrate")
+        var bitrateKbps = 0
+        if (fileSize > 0L && durationSec > 0) {
+            bitrateKbps = (fileSize * 8L / durationSec / 1000L).toInt()
+        }
+        if (bitrateKbps <= 0 && rawBitRate > 0) {
+            bitrateKbps = if (rawBitRate > 1000) rawBitRate / 1000 else rawBitRate
+        }
+        val hitQuality = if (urlList.size > 1 && hitIndex == targetIndex && hitIndex < QUALITIES.size) {
+            quality
+        } else {
+            qualityFromBitrate(bitrateKbps, optText(data, "extName", "ext_name", "extname"))
+        }
+        return KugouSongUrl(
+            url = url,
+            quality = hitQuality,
+            bitrateKbps = bitrateKbps,
+            fileSize = fileSize,
+            durationSec = durationSec,
+            urlList = urlList,
+        )
+    }
+
+    /** 上游 url 字段可能是字符串或数组，统一成按档位下标排列的列表 */
+    private fun songUrlCandidates(data: JSONObject?): List<String> {
+        if (data == null) return emptyList()
+        val raw = data.opt("url") ?: data.opt("urls")
+        return when (raw) {
+            is JSONArray -> (0 until raw.length()).map { raw.optString(it).orEmpty().trim() }
+            is String -> listOf(raw.trim())
+            null -> emptyList()
+            else -> listOf(raw.toString().trim())
+        }
+    }
+
+    /** 未命中目标档位时按码率与扩展名推断实际档位（对齐 song_url_new.rs quality_from_bitrate） */
+    private fun qualityFromBitrate(bitrateKbps: Int, extName: String): String {
+        val ext = extName.trim().lowercase()
+        // 有损容器不可能是无损档位，用它兜住码率异常
+        if (ext == "ogg" || ext == "mp3" || ext == "aac" || ext == "m4a" || ext == "wma") {
+            return if (bitrateKbps <= 200) "128" else "320"
+        }
+        return when {
+            bitrateKbps <= 0 -> QUALITY_DEFAULT
+            bitrateKbps <= 200 -> "128"
+            bitrateKbps <= 500 -> "320"
+            bitrateKbps > 1500 -> "high"
+            else -> "flac"
+        }
+    }
+
+    /** 取字段长整数：兼容 String / Int / Long，缺失或非数字返回 fallback */
+    private fun optLong(json: JSONObject?, fallback: Long, vararg keys: String): Long {
+        if (json == null) return fallback
+        for (key in keys) {
+            if (!json.has(key)) continue
+            val text = json.optString(key).trim()
+            if (text.isEmpty() || text == "null") continue
+            text.toLongOrNull()?.let { return it }
+            text.toDoubleOrNull()?.let { return it.toLong() }
+        }
+        return fallback
+    }
+
     private fun parseSong(json: JSONObject): KugouSong? {
         val albumInfo = json.optJSONObject("album_info")
         val audioInfo = json.optJSONObject("audio_info")
@@ -1439,11 +1664,34 @@ object KugouApi {
         val cover = optText(json, "sizable_cover", "img", "cover_url", "cover")
             .ifBlank { optText(albumInfo, "sizable_cover", "img", "cover") }
             .ifBlank { optText(transParam, "union_cover", "cover") }
+        // 取播放地址所需的标识：顶层缺失时从 audio_info / album_info 兜底
+        val hash = optText(json, "hash")
+            .ifBlank { optText(audioInfo, "hash") }
+            .ifBlank { optText(albumInfo, "hash") }
+            .ifBlank { optText(transParam, "hash") }
+        val albumAudioId = optLong(
+            json,
+            0L,
+            "album_audio_id",
+            "albumaudioid",
+            "audioid",
+        ).let { if (it > 0L) it else optLong(audioInfo, 0L, "album_audio_id", "audioid") }
+            .let { if (it > 0L) it else optLong(albumInfo, 0L, "album_audio_id", "audioid") }
+        val albumId = optText(json, "album_id")
+            .ifBlank { optText(audioInfo, "album_id") }
+            .ifBlank { optText(albumInfo, "album_id") }
+            .ifBlank { optText(albumInfo, "id") }
+        val album = optText(json, "album_name", "albumname")
+            .ifBlank { optText(albumInfo, "album_name", "albumname", "name") }
         return KugouSong(
             name = title.ifBlank { "未知歌曲" },
             artist = artist.ifBlank { "未知歌手" },
             durationSec = normalizeDurationSec(rawDuration),
             cover = cover.takeIf { it.isNotBlank() },
+            hash = hash,
+            albumAudioId = albumAudioId,
+            albumId = albumId,
+            album = album,
         )
     }
 

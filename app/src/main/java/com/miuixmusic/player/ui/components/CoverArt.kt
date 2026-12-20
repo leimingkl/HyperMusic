@@ -1,5 +1,6 @@
 package com.miuixmusic.player.ui.components
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -29,13 +30,45 @@ import com.miuixmusic.player.data.LocalAudio
 import com.miuixmusic.player.ui.AppIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 
 /** 无封面时的底色与音符颜色 */
 private val PlaceholderBackground = Color(0xFF3A3A3A)
 private val PlaceholderIcon = Color(0xFFBDBDBD)
 
-/** 内嵌封面内存缓存，key 为音频 uri，value 为 null 表示「确认无封面」 */
+/** 封面内存缓存，key 为音频 uri 或云端封面地址，value 为 null 表示「确认无封面」 */
 private val coverCache = HashMap<String, Bitmap?>()
+
+/** 读取本地音频内嵌封面；失败返回 null */
+private fun decodeEmbeddedCover(context: Context, uri: String?): Bitmap? {
+    if (uri.isNullOrBlank()) return null
+    return runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, Uri.parse(uri))
+            val bytes = retriever.embeddedPicture
+            if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }.getOrNull()
+}
+
+/** 读取云端封面；超时或解析失败返回 null，由 UI 回退占位图 */
+private fun decodeNetworkCover(url: String): Bitmap? = runCatching {
+    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 8_000
+        readTimeout = 10_000
+        instanceFollowRedirects = true
+        setRequestProperty("User-Agent", "Mozilla/5.0")
+    }
+    try {
+        connection.inputStream.use { stream -> BitmapFactory.decodeStream(stream) }
+    } finally {
+        runCatching { connection.disconnect() }
+    }
+}.getOrNull()
 
 /**
  * 音频封面。
@@ -50,32 +83,30 @@ fun CoverArt(
 ) {
     val context = LocalContext.current
     val uri = audio?.uri
+    // 云端歌曲没有本地文件，封面走网络地址；本地歌曲仍读内嵌封面
+    val coverUrl = audio?.coverUrl.orEmpty()
+    val cacheKey = if (coverUrl.isNotBlank()) "url:$coverUrl" else uri
 
     val bitmap by produceState<Bitmap?>(
-        initialValue = uri?.let { coverCache[it] },
-        key1 = uri,
+        initialValue = cacheKey?.let { coverCache[it] },
+        key1 = cacheKey,
     ) {
-        if (uri == null) {
+        if (cacheKey == null) {
             value = null
             return@produceState
         }
-        if (coverCache.containsKey(uri)) {
-            value = coverCache[uri]
+        if (coverCache.containsKey(cacheKey)) {
+            value = coverCache[cacheKey]
             return@produceState
         }
         val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(context, Uri.parse(uri))
-                    val bytes = retriever.embeddedPicture
-                    if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
-                } finally {
-                    runCatching { retriever.release() }
-                }
-            }.getOrNull()
+            if (coverUrl.isNotBlank()) {
+                decodeNetworkCover(coverUrl)
+            } else {
+                decodeEmbeddedCover(context, uri)
+            }
         }
-        coverCache[uri] = loaded
+        coverCache[cacheKey] = loaded
         value = loaded
     }
 

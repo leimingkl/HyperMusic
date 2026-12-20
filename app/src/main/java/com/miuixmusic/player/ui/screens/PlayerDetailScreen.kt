@@ -242,7 +242,14 @@ fun PlayerDetailScreen(
                         titleColor = titleColor,
                         hintColor = hintColor,
                         accentColor = accentColor,
-                        onClick = { controller.playAll(state.queue, index) },
+                        onClick = {
+                            // 云端队列的地址是按需解析的，不能交给 ExoPlayer 直接跳条目
+                            if (state.current?.isCloud == true) {
+                                controller.playCloudAt(index)
+                            } else {
+                                controller.playAll(state.queue, index)
+                            }
+                        },
                     )
                 }
             }

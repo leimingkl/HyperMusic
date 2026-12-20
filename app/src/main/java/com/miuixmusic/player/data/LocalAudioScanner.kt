@@ -17,6 +17,16 @@ data class LocalAudio(
     val durationMs: Long,
     val uri: String,
     val path: String?,
+    /** 是否为云端歌曲（true 时 uri 为播放期临时地址，不落盘） */
+    val isCloud: Boolean = false,
+    /** 云端歌曲文件 hash，取播放地址必需 */
+    val hash: String = "",
+    /** 云端歌曲 album_audio_id，取播放地址时与 hash 一起签发 */
+    val albumAudioId: Long = 0L,
+    /** 云端歌曲专辑 id */
+    val albumId: String = "",
+    /** 云端歌曲封面地址（本地歌曲为空） */
+    val coverUrl: String = "",
 )
 
 /**
