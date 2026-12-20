@@ -11,10 +11,6 @@ import android.content.Context
 object KugouAccountStore {
 
     private const val PREFS_NAME = "kugou_account_store"
-    private const val KEY_GUID = "guid"
-    private const val KEY_MID = "mid"
-    private const val KEY_DFID = "dfid"
-    private const val KEY_DEV = "dev"
     private const val KEY_TOKEN = "token"
     private const val KEY_USERID = "userid"
     private const val KEY_VIP_END = "vip_end"
@@ -26,24 +22,11 @@ object KugouAccountStore {
 
     private const val MAX_SIGNED_DAYS = 60
 
-    fun device(context: Context): KugouApi.Device {
-        val prefs = prefs(context)
-        val guid = prefs.getString(KEY_GUID, null).orEmpty()
-        val mid = prefs.getString(KEY_MID, null).orEmpty()
-        val dfid = prefs.getString(KEY_DFID, null).orEmpty()
-        val dev = prefs.getString(KEY_DEV, null).orEmpty()
-        if (guid.isEmpty() || mid.isEmpty() || dfid.isEmpty() || dev.isEmpty()) {
-            val created = KugouApi.Device.create()
-            prefs.edit()
-                .putString(KEY_GUID, created.guid)
-                .putString(KEY_MID, created.mid)
-                .putString(KEY_DFID, created.dfid)
-                .putString(KEY_DEV, created.dev)
-                .apply()
-            return created
-        }
-        return KugouApi.Device(guid = guid, mid = mid, dfid = dfid, dev = dev)
-    }
+    /**
+     * 设备身份统一由 [KugouDeviceStore] 维护：guid / mid / dev 本地生成，
+     * dfid 需经设备注册接口换取真实值后才能通过风控。
+     */
+    fun device(context: Context): KugouApi.Device = KugouDeviceStore.device(context)
 
     fun token(context: Context): String? =
         prefs(context).getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() }

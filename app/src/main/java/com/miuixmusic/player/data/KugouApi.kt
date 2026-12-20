@@ -55,6 +55,27 @@ object KugouApi {
     /** 播放地址上游主机：/v6/priv_url */
     const val HOST_TRACKER = "https://tracker.kugou.com"
 
+    /** 设备注册主机（md3Music register_dev.rs：POST /risk/v2/r_register_dev） */
+    private const val HOST_DEVICE_REGISTER = "https://userservice.kugou.com"
+
+    /** v5/url 上游路由（md3Music song_url.rs 的 x-router） */
+    private const val ROUTER_TRACKER_CDN = "trackercdn.kugou.com"
+
+    /** v5/url 请求固定的页面埋点参数（对齐 song_url.rs ppage_id 默认值） */
+    private const val TRACKER_PPAGE_ID = "356753938,823673182,967485191"
+
+    /** 风控错误码：设备未注册 / 需要二次验证，需注册设备后重试一次 */
+    const val CODE_NEED_DEVICE_REGISTER = 20028
+
+    /** 本地失败码（上游错误码均为正整数，本地原因统一用负数，便于 UI 区分） */
+    const val ERR_EMPTY_HASH = -1
+    const val ERR_NETWORK = -2
+    const val ERR_NO_URL = -3
+    const val ERR_REGISTER = -4
+
+    /** 设备注册 AES key 的字符表（对齐 md3Music 随机 6 位小写 key） */
+    private const val AES_KEY_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+
     /**
      * 质量档位顺序表。
      *
@@ -1468,19 +1489,34 @@ object KugouApi {
 
     // ==================== 云端播放：取播放地址 ====================
 
+    /** 取址失败原因，供 UI 区分「设备未注册 / 无版权 / 网络异常」 */
+    sealed interface SongUrlFetch {
+        /** 成功命中的地址与档位信息 */
+        data class SongUrlOk(val info: KugouSongUrl) : SongUrlFetch
+
+        /** 失败：code 为上游错误码（本地错误用负数），message 面向用户 */
+        data class SongUrlFail(val code: Int, val message: String) : SongUrlFetch
+
+        /** 成功时返回地址，失败为 null */
+        val url: KugouSongUrl?
+            get() = (this as? SongUrlOk)?.info
+    }
+
+    /** 设备注册结果：device 为注册成功后的新身份（真实 dfid），失败时为 null */
+    data class DeviceRegisterResult(
+        val device: Device?,
+        val code: Int,
+        val message: String,
+    )
+
     /**
-     * 获取云端歌曲播放地址（对齐 md3Music song_url_new.rs → POST /v6/priv_url）。
+     * 取云端歌曲播放地址（统一出口）。
      *
-     * 请求约定：
-     * - query：复用 [baseParams] + token/userid，签名与公共头由 [send] 统一处理
-     * - body：area_code=1、behavior=play、qualities（档位顺序表）、resource
-     *   （hash / album_audio_id / collect_list_id / collect_time / id=0 / page_id=1 / type=audio）、
-     *   token、userid、vip、tracker_param（含 md5 追踪签名）
-     * - 响应：data 可能是对象或数组，其 url 是与 [QUALITIES] 同序的地址数组；
-     *   按目标档位取下标，取不到则向前回退，全空视为失败
+     * 主链路对齐 md3Music song_url.rs → GET trackercdn `/v5/url`：按单一质量档位请求，
+     * 拿到链接即代表该档位可用；设备未注册时上游返回 20028，这里自动注册设备换真实 dfid 后重试一次。
+     * 有登录态且目标是高音质档位时，再尝试 `/v6/priv_url` 取 VIP 无损地址，失败静默回退主链路结果。
      *
-     * 任意失败（未登录 / 无版权 / 网络 / 解析）返回 null，不抛异常，由调用方给出可见提示。
-     * [quality] 参数即「按质量档位取地址」的入口，后续缓存任务可直接传入目标档位复用。
+     * 任意失败（未注册 / 无版权 / 网络 / 解析）返回 null，不抛异常，由调用方给出可见提示。
      */
     suspend fun songPlayUrl(
         device: Device,
@@ -1488,16 +1524,283 @@ object KugouApi {
         token: String?,
         hash: String,
         albumAudioId: Long = 0L,
+        albumId: String = "",
+        quality: String = QUALITY_DEFAULT,
+    ): KugouSongUrl? = songPlayUrlResult(
+        device = device,
+        userid = userid,
+        token = token,
+        hash = hash,
+        albumAudioId = albumAudioId,
+        albumId = albumId,
+        quality = quality,
+    ).url
+
+    /**
+     * 取播放地址并保留失败原因，让调用方能按原因给出不同提示。
+     */
+    suspend fun songPlayUrlResult(
+        device: Device,
+        userid: String?,
+        token: String?,
+        hash: String,
+        albumAudioId: Long = 0L,
+        albumId: String = "",
+        quality: String = QUALITY_DEFAULT,
+    ): SongUrlFetch {
+        val realHash = hash.trim()
+        if (realHash.isEmpty()) {
+            return SongUrlFetch.SongUrlFail(ERR_EMPTY_HASH, "歌曲缺少 hash，无法获取播放地址")
+        }
+        var activeDevice = device
+        var fetched = v5Url(activeDevice, userid, token, realHash, albumAudioId, albumId, quality)
+        // 20028：设备指纹未通过风控，注册设备换真实 dfid 后重试一次（只重试一次，避免死循环）
+        if (fetched is SongUrlFetch.SongUrlFail && fetched.code == CODE_NEED_DEVICE_REGISTER) {
+            val registered = registerDevice(activeDevice, userid, token)
+            val next = registered.device
+            if (next != null) {
+                activeDevice = next
+                fetched = v5Url(next, userid, token, realHash, albumAudioId, albumId, quality)
+            }
+        }
+        // VIP 高音质补充：仅登录用户、且目标为高音质档位时才走 priv_url，失败不覆盖主链路结果
+        if (!token.isNullOrBlank() && QUALITIES.indexOf(quality) >= 3) {
+            val vip = privUrl(
+                device = activeDevice,
+                userid = userid,
+                token = token,
+                hash = realHash,
+                albumAudioId = albumAudioId,
+                quality = quality,
+            )
+            if (vip is SongUrlFetch.SongUrlOk) return vip
+        }
+        return fetched
+    }
+
+    /**
+     * 主链路：GET trackercdn `/v5/url`（对齐 md3Music song_url.rs）。
+     *
+     * key = md5(hash + SIGN_KEY_STR + appid + mid + userid)，与上游 encrypt_key 规则一致；
+     * album_audio_id / album_id 一律按字符串传，避免上游把数值解析成非法参数。
+     */
+    private suspend fun v5Url(
+        device: Device,
+        userid: String?,
+        token: String?,
+        realHash: String,
+        albumAudioId: Long,
+        albumId: String,
+        quality: String,
+    ): SongUrlFetch {
+        val uid = userid?.takeIf { it.isNotBlank() } ?: "0"
+        val params = baseParams(device, userid, token).apply {
+            put("album_id", albumId.trim().ifBlank { "0" })
+            put("album_audio_id", if (albumAudioId > 0L) albumAudioId.toString() else "0")
+            put("area_code", "1")
+            put("hash", realHash)
+            put("ssa_flag", "is_fromtrack")
+            put("version", "11430")
+            put("clientver", "11430")
+            put("page_id", "967177915")
+            put("quality", quality)
+            put("behavior", "play")
+            put("pid", "411")
+            put("cmd", "26")
+            put("pidversion", "3001")
+            put("IsFreePart", "0")
+            put("ppage_id", TRACKER_PPAGE_ID)
+            put("cdnBackup", "1")
+            put("module", "")
+            put("key", md5(realHash + SIGN_KEY_STR + APPID + device.mid.ifBlank { "-" } + uid))
+        }
+        val json = send(
+            method = "GET",
+            url = "$HOST_TRACKER/v5/url",
+            params = params,
+            body = null,
+            device = device,
+            userid = userid,
+            token = token,
+            xRouter = ROUTER_TRACKER_CDN,
+            withDeviceIdentity = true,
+        ) ?: return SongUrlFetch.SongUrlFail(ERR_NETWORK, "网络异常，未取到播放地址")
+        val code = optInt(json, 0, "errcode", "err_code", "code")
+        if (code != 0) {
+            return SongUrlFetch.SongUrlFail(code, optText(json, "error", "msg", "errmsg"))
+        }
+        val parsed = parseSongUrl(json, quality)
+            ?: return SongUrlFetch.SongUrlFail(ERR_NO_URL, "当前音质暂无可用地址")
+        return SongUrlFetch.SongUrlOk(parsed)
+    }
+
+    /**
+     * 设备注册：POST userservice `/risk/v2/r_register_dev`（对齐 md3Music register_dev.rs）。
+     *
+     * 流程：设备信息 JSON → AES（随机 6 位 key，md5(key) 前后 16 字节作 AES key / IV）得到 body；
+     * `p = rsa_pkcs1(aes_key + uid + token)`；响应为二进制，用同一 key 解密后取 `data.dfid`。
+     */
+    suspend fun registerDevice(
+        device: Device,
+        userid: String?,
+        token: String?,
+    ): DeviceRegisterResult {
+        val uid = userid?.takeIf { it.isNotBlank() } ?: "0"
+        val dataJson = JSONObject().apply {
+            put("availableRamSize", 512 * 1024 * 1024L)
+            put("availableRomSize", 64L * 1024 * 1024 * 1024)
+            put("availableSDSize", 64L * 1024 * 1024 * 1024)
+            put("basebandVer", "")
+            put("batteryLevel", 100)
+            put("batteryStatus", 3)
+            put("brand", "Xiaomi")
+            put("buildSerial", "unknown")
+            put("device", "diting")
+            put("imei", "")
+            put("imsi", "")
+            put("manufacturer", "Xiaomi")
+            put("uuid", device.guid)
+            // 传感器字段：上游只校验字段存在与类型，固定值即可
+            put("accelerometer", true)
+            put("accelerometerValue", "0.0,0.0,0.0")
+            put("gravity", true)
+            put("gravityValue", "0.0,0.0,0.0")
+            put("gyroscope", true)
+            put("gyroscopeValue", "0.0,0.0,0.0")
+            put("light", true)
+            put("lightValue", "0.0")
+            put("magnetic", true)
+            put("magneticValue", "0.0,0.0,0.0")
+            put("orientation", true)
+            put("orientationValue", "0.0,0.0,0.0")
+            put("pressure", true)
+            put("pressureValue", "0.0")
+            put("proximity", true)
+            put("proximityValue", "0.0")
+            put("step_counter", true)
+            put("step_counterValue", "0")
+            put("temperature", true)
+            put("temperatureValue", "0.0")
+        }.toString()
+        val payload = playlistAesEncrypt(dataJson)
+        val p = rsaPkcs1Hex(
+            JSONObject()
+                .put("aes", payload.key)
+                .put("uid", uid)
+                .put("token", token.orEmpty())
+                .toString(),
+        )
+        if (p.isEmpty()) {
+            return DeviceRegisterResult(null, ERR_REGISTER, "设备注册加密失败")
+        }
+        val params = baseParams(device, userid, token).apply {
+            put("part", "1")
+            put("platid", "1")
+            put("p", p)
+        }
+        val bytes = sendBytes(
+            method = "POST",
+            url = "$HOST_DEVICE_REGISTER/risk/v2/r_register_dev",
+            params = params,
+            body = payload.body,
+            device = device,
+            userid = userid,
+            token = token,
+            withDeviceIdentity = true,
+        ) ?: return DeviceRegisterResult(null, ERR_REGISTER, "设备注册请求失败，请检查网络")
+        val json = runCatching { JSONObject(playlistAesDecrypt(payload.key, bytes)) }.getOrNull()
+            ?: return DeviceRegisterResult(null, ERR_REGISTER, "设备注册响应解析失败")
+        val dfid = optText(json.optJSONObject("data"), "dfid").trim()
+        val code = optInt(json, 0, "errcode", "err_code", "code")
+        if (optInt(json, 0, "status") != 1 || dfid.isEmpty() || dfid == "-") {
+            val reason = optText(json, "error", "msg", "errmsg").ifBlank { "设备注册未通过" }
+            return DeviceRegisterResult(null, code, reason)
+        }
+        return DeviceRegisterResult(
+            device = Device(guid = device.guid, mid = device.mid, dfid = dfid, dev = device.dev),
+            code = 0,
+            message = "",
+        )
+    }
+
+    /** AES 加密结果：key 为 6 位随机串（解密与 p 参数都要用），body 为 base64 密文 */
+    private class AesPayload(val key: String, val body: String)
+
+    /** md3Music crypto.rs playlist_aes_encrypt：md5(key) 前 16 字节作 AES key、后 16 字节作 IV */
+    private fun playlistAesEncrypt(plain: String): AesPayload {
+        val key = (1..6)
+            .map { AES_KEY_ALPHABET[ThreadLocalRandom.current().nextInt(AES_KEY_ALPHABET.length)] }
+            .joinToString("")
+        val digest = MessageDigest.getInstance("MD5").digest(key.toByteArray(Charsets.UTF_8))
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            SecretKeySpec(digest.copyOfRange(0, 16), "AES"),
+            IvParameterSpec(digest.copyOfRange(16, 32)),
+        )
+        val out = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return AesPayload(key, Base64.encodeToString(out, Base64.NO_WRAP))
+    }
+
+    /** md3Music crypto.rs playlist_aes_decrypt：响应是二进制密文，base64 编码后用同一 key 解密 */
+    private fun playlistAesDecrypt(key: String, payload: ByteArray): String {
+        return try {
+            if (payload.isEmpty()) return ""
+            val cipherText = runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
+            val source = if (cipherText != null && cipherText.size % 16 == 0) cipherText else payload
+            val digest = MessageDigest.getInstance("MD5").digest(key.toByteArray(Charsets.UTF_8))
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                SecretKeySpec(digest.copyOfRange(0, 16), "AES"),
+                IvParameterSpec(digest.copyOfRange(16, 32)),
+            )
+            String(cipher.doFinal(source), Charsets.UTF_8)
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /** md3Music crypto.rs rsa_encrypt2：PKCS#1 v1.5 填充加密，输出小写 hex */
+    private fun rsaPkcs1Hex(plain: String): String {
+        return try {
+            val spec = X509EncodedKeySpec(Base64.decode(PUBLIC_LITE_RSA_KEY, Base64.DEFAULT))
+            val publicKey = KeyFactory.getInstance("RSA").generatePublic(spec)
+            val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
+            cipher.init(Cipher.ENCRYPT_MODE, publicKey)
+            val out = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            buildString {
+                for (byte in out) {
+                    append(String.format("%02x", byte))
+                }
+            }
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * 补充链路：POST `/v6/priv_url`（对齐 md3Music song_url_new.rs），仅用于换取 VIP 高音质地址。
+     */
+    private suspend fun privUrl(
+        device: Device,
+        userid: String?,
+        token: String?,
+        hash: String,
+        albumAudioId: Long = 0L,
         quality: String = QUALITY_DEFAULT,
         collectListId: Long = 3L,
-    ): KugouSongUrl? {
+    ): SongUrlFetch {
         val realHash = hash.trim()
-        if (realHash.isEmpty()) return null
+        if (realHash.isEmpty()) {
+            return SongUrlFetch.SongUrlFail(ERR_EMPTY_HASH, "歌曲缺少 hash，无法获取播放地址")
+        }
         val uid = userid?.takeIf { it.isNotBlank() } ?: "0"
         val tokenText = token.orEmpty()
         val clienttimeMs = nowSeconds() * 1000L
         val resource = JSONObject().apply {
-            if (albumAudioId > 0L) put("album_audio_id", albumAudioId)
+            // album_audio_id 必须是字符串：上游按 Long 解析会判定参数非法
+            if (albumAudioId > 0L) put("album_audio_id", albumAudioId.toString())
             put("collect_list_id", collectListId.toString())
             put("collect_time", clienttimeMs)
             put("hash", realHash)
@@ -1541,8 +1844,15 @@ object KugouApi {
             device = device,
             userid = userid,
             token = token,
-        ) ?: return null
-        return parseSongUrl(json, quality)
+            withDeviceIdentity = true,
+        ) ?: return SongUrlFetch.SongUrlFail(ERR_NETWORK, "网络异常，未取到播放地址")
+        val code = optInt(json, 0, "errcode", "err_code", "code")
+        if (code != 0) {
+            return SongUrlFetch.SongUrlFail(code, optText(json, "error", "msg", "errmsg"))
+        }
+        val parsed = parseSongUrl(json, quality)
+            ?: return SongUrlFetch.SongUrlFail(ERR_NO_URL, "当前音质暂无可用地址")
+        return SongUrlFetch.SongUrlOk(parsed)
     }
 
     /** 解析取地址响应：按目标档位取 url，缺失则向前回退，并反算实际码率 */
@@ -1757,10 +2067,22 @@ object KugouApi {
         return md5(salt + plain + body + salt)
     }
 
-    private fun cookieHeader(device: Device, userid: String?, token: String?): String {
+    private fun cookieHeader(
+        device: Device,
+        userid: String?,
+        token: String?,
+        withDeviceIdentity: Boolean = false,
+    ): String {
         val parts = mutableListOf("dfid=${device.dfid}", "KUGOU_API_MID=${device.mid}")
         if (!token.isNullOrBlank()) parts.add("token=$token")
         if (!userid.isNullOrBlank()) parts.add("userid=$userid")
+        // 取播放地址与设备注册额外要求完整设备身份 Cookie（对齐 song_url.rs / register_dev.rs）
+        if (withDeviceIdentity) {
+            parts.add("uuid=${device.guid}")
+            parts.add("KUGOU_API_GUID=${device.guid}")
+            parts.add("KUGOU_API_DEV=${device.dev}")
+            parts.add("KUGOU_API_MAC=${md5(device.guid)}")
+        }
         return parts.joinToString("; ")
     }
 
@@ -1775,7 +2097,41 @@ object KugouApi {
         userAgent: String = UA_DEFAULT,
         xRouter: String? = null,
         signed: Boolean = true,
-    ): JSONObject? = withContext(Dispatchers.IO) {
+        withDeviceIdentity: Boolean = false,
+    ): JSONObject? {
+        val bytes = sendBytes(
+            method = method,
+            url = url,
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+            userAgent = userAgent,
+            xRouter = xRouter,
+            signed = signed,
+            withDeviceIdentity = withDeviceIdentity,
+        )
+        val text = bytes?.toString(Charsets.UTF_8).orEmpty()
+        return if (text.isBlank()) null else runCatching { JSONObject(text) }.getOrNull()
+    }
+
+    /**
+     * 原始响应发送：[send] 的二进制版本，设备注册接口返回的是加密后的 arraybuffer。
+     */
+    private suspend fun sendBytes(
+        method: String,
+        url: String,
+        params: MutableMap<String, String>,
+        body: String?,
+        device: Device,
+        userid: String? = null,
+        token: String? = null,
+        userAgent: String = UA_DEFAULT,
+        xRouter: String? = null,
+        signed: Boolean = true,
+        withDeviceIdentity: Boolean = false,
+    ): ByteArray? = withContext(Dispatchers.IO) {
         if (!params.containsKey("clienttime")) {
             params["clienttime"] = nowSeconds().toString()
         }
@@ -1799,7 +2155,7 @@ object KugouApi {
                 setRequestProperty("kg-thash", KG_THASH)
                 setRequestProperty("kg-rec", "1")
                 setRequestProperty("kg-rf", KG_RF)
-                setRequestProperty("Cookie", cookieHeader(device, userid, token))
+                setRequestProperty("Cookie", cookieHeader(device, userid, token, withDeviceIdentity))
                 if (!xRouter.isNullOrBlank()) setRequestProperty("x-router", xRouter)
             }
             if (body != null) {
@@ -1809,9 +2165,9 @@ object KugouApi {
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val bytes = stream?.use { it.readBytes() }
             conn.disconnect()
-            if (text.isBlank()) null else runCatching { JSONObject(text) }.getOrNull()
+            bytes
         } catch (e: Exception) {
             null
         }

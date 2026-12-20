@@ -9,6 +9,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.miuixmusic.player.data.AudioCacheManager
+import com.miuixmusic.player.data.KugouApi
 import com.miuixmusic.player.data.LocalAudio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -289,14 +290,20 @@ class PlaybackController private constructor(context: Context) {
                 return@launch
             }
 
-            val resolved = CloudPlayback.resolveUrl(appContext, target)
+            val fetch = CloudPlayback.resolve(appContext, target)
             // 期间用户又切了歌：丢弃过期结果，避免旧地址盖掉新歌
             if (seq != resolveSeq) return@launch
-            if (resolved == null) {
-                _lastError.value = "《${target.title}》获取播放地址失败，请检查登录状态或稍后重试"
+            if (fetch !is KugouApi.SongUrlFetch.SongUrlOk) {
+                val reason = (fetch as? KugouApi.SongUrlFetch.SongUrlFail)?.message.orEmpty()
+                _lastError.value = if (reason.isBlank()) {
+                    "《${target.title}》获取播放地址失败，请稍后重试"
+                } else {
+                    "《${target.title}》获取播放地址失败：$reason"
+                }
                 push()
                 return@launch
             }
+            val resolved = fetch.info
             // 先落盘再播放；下载失败（网络异常 / 磁盘不可写）回退直连，不影响本次播放
             val saved = AudioCacheManager.save(appContext, target, resolved.quality, resolved.url)
             if (seq != resolveSeq) return@launch
