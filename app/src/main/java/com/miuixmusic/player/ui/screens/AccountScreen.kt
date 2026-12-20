@@ -85,6 +85,7 @@ fun AccountScreen(
     var userid by remember { mutableStateOf(KugouAccountStore.userid(context).orEmpty()) }
     var vipEnd by remember { mutableStateOf(KugouAccountStore.vipEnd(context).orEmpty()) }
     var checkinSummary by remember { mutableStateOf(KugouAccountStore.lastCheckinSummary(context).orEmpty()) }
+    var nickname by remember { mutableStateOf(KugouAccountStore.nickname(context).orEmpty()) }
     var showKugouScan by remember { mutableStateOf(false) }
     var showWxScan by remember { mutableStateOf(false) }
     var showQqScan by remember { mutableStateOf(false) }
@@ -93,16 +94,36 @@ fun AccountScreen(
     var checkinTip by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
-    val nickname = if (loggedIn) "酷狗用户 ${userid.takeLast(4)}" else null
+    // 真实昵称优先；接口未返回或为空时回退到「酷狗用户 + userid 后四位」
+    val displayName = nickname.ifBlank {
+        if (userid.isBlank()) "" else "酷狗用户 ${userid.takeLast(4)}"
+    }
 
     fun refreshFromStore() {
         loggedIn = KugouAccountStore.isLoggedIn(context)
         userid = KugouAccountStore.userid(context).orEmpty()
         vipEnd = KugouAccountStore.vipEnd(context).orEmpty()
         checkinSummary = KugouAccountStore.lastCheckinSummary(context).orEmpty()
+        nickname = KugouAccountStore.nickname(context).orEmpty()
     }
 
-    // 四条登录路径成功后统一入口：持久化 → 刷新页面 → 触发登录后延时签到（CheckinManager）
+    // 拉取 /v3/get_my_info 拿真实昵称，成功则落库，失败保留现状
+    suspend fun refreshNickname() {
+        val uid = KugouAccountStore.userid(context) ?: return
+        val token = KugouAccountStore.token(context) ?: return
+        val name = runCatching {
+            KugouApi.userNickname(KugouAccountStore.device(context), uid, token)
+        }.getOrNull() ?: return
+        KugouAccountStore.saveNickname(context, name)
+        nickname = name
+    }
+
+    // 已登录进入页面 / 登录成功（loggedIn、userid 变化）时刷新一次昵称
+    LaunchedEffect(loggedIn, userid) {
+        if (loggedIn) refreshNickname()
+    }
+
+    // 四条登录路径成功后统一入口：持久化 → 刷新页面（含昵称）→ 触发登录后延时签到（CheckinManager）
     val handleLoginSuccess: (String, String) -> Unit = { token, uid ->
         KugouAccountStore.saveLogin(context, token, uid)
         showKugouScan = false
@@ -163,7 +184,7 @@ fun AccountScreen(
             LoginCard(
                 dark = dark,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                nickname = nickname,
+                nickname = if (loggedIn) displayName.ifBlank { "酷狗用户" } else null,
                 onClick = {
                     if (!loggedIn) {
                         // 卡片点击默认走酷狗扫码，与改造前行为保持一致

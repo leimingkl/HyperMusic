@@ -3,6 +3,7 @@ package com.miuixmusic.player.data
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
 import java.net.HttpURLConnection
@@ -42,6 +43,9 @@ object KugouApi {
     const val HOST_LOGIN = "https://login-user.kugou.com"
     const val HOST_VIP = "https://kugouvip.kugou.com"
     const val ROUTER_USER_CENTER = "usercenter.kugou.com"
+
+    /** 云歌单服务路由：用户歌单列表 / 歌单歌曲（md3Music user.rs、playlist.rs 的 x-router） */
+    const val ROUTER_CLOUD_LIST = "cloudlist.service.kugou.com"
 
     // ==================== 登录链路常量（对齐 rust login.rs / misc.rs） ====================
 
@@ -1114,6 +1118,17 @@ object KugouApi {
         )
     }
 
+    /**
+     * 账号昵称。字段口径对齐 md3Music `kugou_models.dart` 的 `KugouUserDetail.fromJson`：
+     * `data = json['data'] ?? json`；`nickname = data['nickname'] ?? data['username'] ?? data['name']`。
+     * 取不到或为空返回 null，由调用方回退本地文案。
+     */
+    suspend fun userNickname(device: Device, userid: String, token: String): String? {
+        val json = userDetail(device, userid, token) ?: return null
+        val data = json.optJSONObject("data") ?: json
+        return firstString(data, "nickname", "username", "name").takeIf { it.isNotBlank() }
+    }
+
     /** 概念版会员到期时间（md3Music user.rs handle_vip_detail） */
     suspend fun unionVipEnd(device: Device, userid: String, token: String): String? {
         val params = baseParams(device, userid, token).apply { put("busi_type", "concept") }
@@ -1195,6 +1210,274 @@ object KugouApi {
             userid = userid,
             token = token,
         )
+    }
+
+    // ==================== 我的：用户歌单 / 歌单歌曲 ====================
+    //
+    // 对齐 md3Music：
+    // - user.rs   handle_playlist_list → POST /v7/get_all_list        （x-router: cloudlist.service.kugou.com）
+    // - playlist.rs handle_list_all_file → POST /v4/get_list_all_file
+    // 分类口径（favorites_page.dart / song_picker_sheet.dart）：
+    //   type == 0            → 自建歌单
+    //   type == 1            → 收藏集合（收藏的歌单 + 收藏的专辑）
+    //   type == 1 && source == 2 → 收藏的专辑
+
+    /** 用户歌单 / 收藏集合条目 */
+    data class KugouPlaylist(
+        /** 云端全局 id（specialid / global_collection_id），收藏专辑详情按此查询 */
+        val id: String,
+        /** 歌单列表 id（listid），自建歌单歌曲列表按此查询；收藏类可能为空 */
+        val listId: String,
+        val name: String,
+        val cover: String?,
+        val songCount: Int,
+        /** 0 = 自建歌单，1 = 收藏集合 */
+        val type: Int,
+        /** 收藏专辑为 2 */
+        val source: Int,
+    ) {
+        /** 收藏的专辑：type==1 且 source==2 */
+        val isFavoriteAlbum: Boolean get() = type == 1 && source == 2
+
+        /** 收藏页口径：全部 type==1（含收藏的专辑） */
+        val isFavorite: Boolean get() = type == 1
+
+        /** 歌单页口径：全部 type==0 */
+        val isCreated: Boolean get() = type == 0
+
+        /** 取歌曲时使用的列表 id：自建歌单优先 listid，缺失回退全局 id */
+        val requestListId: String get() = listId.ifBlank { id }
+    }
+
+    /** 歌单内歌曲（仅保留列表展示所需字段） */
+    data class KugouSong(
+        val name: String,
+        val artist: String,
+        /** 时长（秒），上游毫秒值已归一化 */
+        val durationSec: Int,
+        val cover: String?,
+    )
+
+    /**
+     * 用户歌单列表。失败（网络 / 签名 / 未登录）返回 null，由调用方回退本地缓存。
+     *
+     * md3Music user.rs：Query 带通用参数与 plat=1/userid/token，
+     * Body 固定 `total_ver=979, type=2`，`type=2` 表示「歌单 + 收藏」全量。
+     */
+    suspend fun userPlaylists(
+        device: Device,
+        userid: String,
+        token: String,
+        page: Int = 1,
+        pagesize: Int = 100,
+    ): List<KugouPlaylist>? {
+        val body = JSONObject()
+            .put("userid", userid)
+            .put("token", token)
+            .put("total_ver", 979)
+            .put("type", 2)
+            .put("page", page)
+            .put("pagesize", pagesize)
+            .toString()
+        val params = baseParams(device, userid, token).apply {
+            put("plat", "1")
+            put("userid", userid)
+            put("token", token)
+        }
+        val json = send(
+            method = "POST",
+            url = "$HOST_GATEWAY/v7/get_all_list",
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+            xRouter = ROUTER_CLOUD_LIST,
+        ) ?: return null
+        val array = playlistArray(json) ?: return null
+        val result = ArrayList<KugouPlaylist>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            parsePlaylist(item)?.let { result.add(it) }
+        }
+        return result
+    }
+
+    /**
+     * 歌单内歌曲。失败返回 null（区分于「歌单为空」的 emptyList），由调用方回退/提示。
+     *
+     * md3Music playlist.rs：Body 含 listid/userid/token/area_code/show_relate_goods/
+     * pagesize/allplatform/show_cover/type/page。
+     */
+    suspend fun playlistSongs(
+        device: Device,
+        userid: String,
+        token: String,
+        listId: String,
+        page: Int = 1,
+        pagesize: Int = 100,
+    ): List<KugouSong>? {
+        if (listId.isBlank()) return emptyList()
+        val body = JSONObject()
+            .put("listid", listId)
+            .put("userid", userid)
+            .put("token", token)
+            .put("area_code", 1)
+            .put("show_relate_goods", 0)
+            .put("pagesize", pagesize)
+            .put("allplatform", 1)
+            .put("show_cover", 1)
+            .put("type", 0)
+            .put("page", page)
+            .toString()
+        val params = baseParams(device, userid, token)
+        val json = send(
+            method = "POST",
+            url = "$HOST_GATEWAY/v4/get_list_all_file",
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+            xRouter = ROUTER_CLOUD_LIST,
+        ) ?: return null
+        val array = songArray(json) ?: return emptyList()
+        val result = ArrayList<KugouSong>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            parseSong(item)?.let { result.add(it) }
+        }
+        return result
+    }
+
+    /** 歌单列表响应里的数组：`result.data` 可能是数组，也可能是 `{ info / list }` */
+    private fun playlistArray(json: JSONObject): JSONArray? {
+        val result = json.optJSONObject("result") ?: json
+        val data = result.opt("data") ?: return null
+        return when (data) {
+            is JSONArray -> data
+            is JSONObject -> data.optJSONArray("info")
+                ?: data.optJSONArray("list")
+                ?: data.optJSONArray("data")
+            else -> null
+        }
+    }
+
+    /** 歌单歌曲响应里的数组：候选键 data / songs / info / list，允许一层对象嵌套 */
+    private fun songArray(json: JSONObject): JSONArray? {
+        val result = json.optJSONObject("result") ?: json
+        for (key in listOf("data", "songs", "info", "list")) {
+            when (val value = result.opt(key)) {
+                is JSONArray -> return value
+                is JSONObject -> {
+                    val nested = value.optJSONArray("songs")
+                        ?: value.optJSONArray("info")
+                        ?: value.optJSONArray("list")
+                        ?: value.optJSONArray("data")
+                    if (nested != null) return nested
+                }
+                else -> Unit
+            }
+        }
+        return null
+    }
+
+    private fun parsePlaylist(json: JSONObject): KugouPlaylist? {
+        val name = optText(json, "specialname", "name").trim()
+        val listId = optText(json, "listid", "list_create_listid").trim()
+        val id = optText(json, "specialid", "id", "global_collection_id", "gid").trim()
+        if (name.isEmpty() && listId.isEmpty() && id.isEmpty()) return null
+        val transParam = json.optJSONObject("trans_param")
+        val cover = optText(
+            json,
+            "sizable_cover",
+            "imgurl",
+            "img",
+            "pic",
+            "cover_url",
+            "cover",
+        ).ifBlank { optText(transParam, "union_cover", "cover") }
+        return KugouPlaylist(
+            id = id.ifBlank { listId },
+            listId = listId,
+            name = name.ifBlank { "未命名歌单" },
+            cover = cover.takeIf { it.isNotBlank() },
+            songCount = optInt(json, 0, "songcount", "song_count", "count", "total"),
+            type = optInt(json, 0, "type"),
+            source = optInt(json, 0, "source"),
+        )
+    }
+
+    private fun parseSong(json: JSONObject): KugouSong? {
+        val albumInfo = json.optJSONObject("album_info")
+        val audioInfo = json.optJSONObject("audio_info")
+        val transParam = json.optJSONObject("trans_param")
+        var title = optText(json, "songname", "SongName", "name", "ori_audio_name").trim()
+        var artist = optText(json, "singername", "SingerName", "author_name", "artist_name").trim()
+        // 该接口常见只有 filename（形如「歌手 - 歌名.mp3」），缺歌名时按分隔符拆解
+        val fileName = optText(json, "filename", "FileName")
+        if (title.isEmpty() && fileName.isNotEmpty()) {
+            val base = fileName.substringBeforeLast('.', fileName).trim()
+            val sep = base.indexOf(" - ")
+            if (sep > 0) {
+                if (artist.isEmpty()) artist = base.substring(0, sep).trim()
+                title = base.substring(sep + 3).trim()
+            } else {
+                title = base
+            }
+        }
+        if (title.isEmpty() && artist.isEmpty()) return null
+        val rawDuration = optInt(
+            json,
+            0,
+            "timelen",
+            "time_length",
+            "timelength",
+            "duration",
+            "Duration",
+        ).let { if (it > 0) it else optInt(audioInfo, 0, "timelength", "duration") }
+        val cover = optText(json, "sizable_cover", "img", "cover_url", "cover")
+            .ifBlank { optText(albumInfo, "sizable_cover", "img", "cover") }
+            .ifBlank { optText(transParam, "union_cover", "cover") }
+        return KugouSong(
+            name = title.ifBlank { "未知歌曲" },
+            artist = artist.ifBlank { "未知歌手" },
+            durationSec = normalizeDurationSec(rawDuration),
+            cover = cover.takeIf { it.isNotBlank() },
+        )
+    }
+
+    /** 上游时长字段单位不统一：> 10000 视为毫秒，统一归一到秒 */
+    private fun normalizeDurationSec(raw: Int): Int = when {
+        raw <= 0 -> 0
+        raw > 10_000 -> raw / 1000
+        else -> raw
+    }
+
+    /** 取字段文本：兼容 String / Int / Long，缺失或 "null" 一律视为空 */
+    private fun optText(json: JSONObject?, vararg keys: String): String {
+        if (json == null) return ""
+        for (key in keys) {
+            if (!json.has(key)) continue
+            val value = json.opt(key) ?: continue
+            if (value == JSONObject.NULL) continue
+            val text = value.toString().trim()
+            if (text.isNotEmpty() && text != "null") return text
+        }
+        return ""
+    }
+
+    /** 取整数字段：兼容 String / Number，解析失败用 fallback */
+    private fun optInt(json: JSONObject?, fallback: Int, vararg keys: String): Int {
+        if (json == null) return fallback
+        for (key in keys) {
+            if (!json.has(key)) continue
+            val value = json.opt(key) ?: continue
+            if (value == JSONObject.NULL) continue
+            val parsed = if (value is Number) value.toInt() else value.toString().trim().toIntOrNull()
+            if (parsed != null) return parsed
+        }
+        return fallback
     }
 
     // ==================== 内部实现 ====================

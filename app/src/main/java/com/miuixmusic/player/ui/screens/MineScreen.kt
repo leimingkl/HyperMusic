@@ -42,6 +42,8 @@ import com.miuixmusic.player.ui.AppIcons
 fun MineScreen(
     innerPadding: PaddingValues,
     onOpenAccount: () -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
+    onOpenPlaylists: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -74,6 +76,16 @@ fun MineScreen(
             items = listOf("收藏", "歌单", "设置"),
             onItemClick = { item ->
                 when (item) {
+                    "收藏" -> if (KugouAccountStore.isLoggedIn(context)) {
+                        onOpenFavorites()
+                    } else {
+                        Toast.makeText(context, "请先登录酷狗账号", Toast.LENGTH_SHORT).show()
+                    }
+                    "歌单" -> if (KugouAccountStore.isLoggedIn(context)) {
+                        onOpenPlaylists()
+                    } else {
+                        Toast.makeText(context, "请先登录酷狗账号", Toast.LENGTH_SHORT).show()
+                    }
                     "设置" -> onOpenSettings()
                     else -> Toast.makeText(context, "$item 暂未接入", Toast.LENGTH_SHORT).show()
                 }

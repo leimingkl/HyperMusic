@@ -14,6 +14,8 @@ import com.miuixmusic.player.ui.screens.AccountScreen
 import com.miuixmusic.player.ui.screens.HomeScreen
 import com.miuixmusic.player.ui.screens.LocalMusicScreen
 import com.miuixmusic.player.ui.screens.MineScreen
+import com.miuixmusic.player.ui.screens.MyFavoriteScreen
+import com.miuixmusic.player.ui.screens.MyPlaylistScreen
 import com.miuixmusic.player.ui.screens.PlayerDetailScreen
 import com.miuixmusic.player.ui.screens.SettingsScreen
 import top.yukonga.miuix.kmp.basic.NavigationBar
@@ -40,6 +42,8 @@ fun MainApp() {
     var showPlayerDetail by rememberSaveable { mutableStateOf(false) }
     var showAccount by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showFavorites by rememberSaveable { mutableStateOf(false) }
+    var showMyPlaylists by rememberSaveable { mutableStateOf(false) }
 
     if (showAccount) {
         BackHandler { showAccount = false }
@@ -50,6 +54,18 @@ fun MainApp() {
     if (showSettings) {
         BackHandler { showSettings = false }
         SettingsScreen(onBack = { showSettings = false })
+        return
+    }
+
+    if (showFavorites) {
+        BackHandler { showFavorites = false }
+        MyFavoriteScreen(onBack = { showFavorites = false })
+        return
+    }
+
+    if (showMyPlaylists) {
+        BackHandler { showMyPlaylists = false }
+        MyPlaylistScreen(onBack = { showMyPlaylists = false })
         return
     }
 
@@ -82,6 +98,8 @@ fun MainApp() {
             else -> MineScreen(
                 innerPadding = innerPadding,
                 onOpenAccount = { showAccount = true },
+                onOpenFavorites = { showFavorites = true },
+                onOpenPlaylists = { showMyPlaylists = true },
                 onOpenSettings = { showSettings = true },
             )
         }
