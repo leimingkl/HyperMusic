@@ -22,7 +22,7 @@ AIGC:
 | 仓库 | `leimingkl/HyperMusic` |
 | minSdk / targetSdk / compileSdk | 30 / 37 / 37.2（`release(37)` + `minorApiLevel = 2`） |
 | AGP / Kotlin / Gradle | 9.5.3 / 2.5.0 / 9.9.4 |
-| UI 框架 | `top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc06` |
+| UI 框架 | `top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc06`<br>`miuix-preference-android:0.9.5-rc06`（设置行/菜单）<br>`miuix-icons-symbol-android:0.9.5-rc06`（符号图标） |
 | 播放内核 | `androidx.media3:media3-exoplayer:1.5.1`、`media3-common:1.5.1`；媒体通知 `androidx.media:media:1.7.0` |
 | JDK | 源码与字节码目标 Java 17（Actions 使用 JDK 21 编译） |
 | 版本 | versionCode 1 / versionName 0.1.0 |
@@ -31,7 +31,7 @@ AIGC:
 ## 已实现功能（当前进度）
 
 ### 1. 主框架与导航
-- Miuix `Scaffold`，底部为 **HyperOS4 风格的柔光玻璃悬浮底栏** `GlassBottomBar`（渐变玻璃底色 + 高光 + 1dp 描边 + 阴影，浮动于内容之上，留出左右边距与底部间距），三个 tab：**发现 / 本地音乐 / 我的**。
+- Miuix `Scaffold`，底部为 **Miuix 官方悬浮底栏** `FloatingNavigationBar` + `FloatingNavigationBarItem`（包装于 `ui/components/MiuixBottomBar.kt`，悬浮于内容之上，左右留边距、底部留间距），三个 tab：**发现 / 本地音乐 / 我的**，图标复用 `AppIcons`。
 - 选中 tab 用 `rememberSaveable` 保存，旋转与进程重建不丢失。
 - 二级页面（账号、设置、外观、播放设置、网络与缓存、播放详情、发现页搜索、歌单详情）统一由 `BackHandler` 接管返回；二级页自行处理状态栏 / 导航栏避让。
 - 迷你播放条 `MiniPlayer` 常驻底栏上方，二级页同样可见。
@@ -126,9 +126,9 @@ AIGC:
 
 ### 13. 界面风格与主题
 - `ui/theme/HyperOs4.kt` 提供统一设计令牌：卡片圆角 20dp、内层圆角 12dp、列表项 16dp、胶囊形、页边距 16dp / 顶部 12dp、分组间距 18dp、行高 52dp，以及标题 / 正文 / 弱提示 / 分隔线 / 强调色等深浅色双套取值。
-- 柔光玻璃视觉：底栏与胶囊入口使用线性渐变玻璃底色（`glassBar`）、顶部高光（`glassGlow`）、1dp 描边（`glassBorder`）、选中态（`glassSelected`）与柔和阴影（`glassShadow`），配合工具栏 `ambientColor` / `spotColor` 阴影。
+- 柔光玻璃视觉：搜索胶囊入口、工具栏等仍使用线性渐变玻璃底色（`glassBar`）、顶部高光（`glassGlow`）、1dp 描边（`glassBorder`）、选中态（`glassSelected`）与柔和阴影（`glassShadow`），配合工具栏 `ambientColor` / `spotColor` 阴影；**底栏已改用 Miuix `FloatingNavigationBar`**，不再自绘玻璃底栏。
 - 过渡动画组件：`ui/components/PageTransition.kt` 的 `PageSwitch(routeKey, durationMillis = 240, slideOffset = 16.dp)` 实现新页面淡入 + 自下方上移、旧页面淡出，仅依赖 Compose animation-core；目前已在组件层提供、尚未在全部页面路由上铺开。
-- 深浅色：`MainActivity` 使用 `ThemeController(ColorSchemeMode.System)` 跟随系统；外观偏好已作用于设置类页面（`SettingsScreen`、`SettingsSubScreens`、`MyPlaylistDetailScreen`），其余页面仍按系统深浅色取色，后续统一接入。
+- 深浅色：`MainActivity` 的 `ThemeController` 已与偏好联动——`followSystemDark` 为真时用 `ColorSchemeMode.System` 跟随系统，否则按 `AppSettings.isDark(...)` 结果锁定 `ColorSchemeMode.Dark` / `Light`；主色为 HyperOS 绿 `#26A98B` 系（`ui/theme/MiuixColorSchemes.kt` 覆盖 `lightColorScheme` / `darkColorScheme` 的 primary 系令牌），设置类页面读取同一偏好，即时换肤。
 
 ### 14. 自动签到
 - `CheckinManager.autoCheckinIfNeeded(context)`：登录且当天未签到才执行，由 `MainActivity` 的 `LaunchedEffect` 在启动时触发。
@@ -191,13 +191,14 @@ HyperMusic/
          │  ├─ PlaybackService.kt        # 前台播放服务（mediaPlayback）
          │  └─ PlaybackNotificationManager.kt # MediaSessionCompat + MediaStyle 通知
          └─ ui/
-            ├─ MainApp.kt                # Scaffold + 玻璃底栏 + 迷你播放条 + 二级页面路由
+            ├─ MainApp.kt                # Scaffold + Miuix 悬浮底栏 + 迷你播放条 + 二级页面路由
             ├─ AppIcons.kt               # 内置 ImageVector 图标
             ├─ theme/HyperOs4.kt         # HyperOS4 设计令牌与玻璃/渐变配色
+├─ theme/MiuixColorSchemes.kt # Miuix 色板（HyperOS 绿主色，浅/深两套）
             ├─ components/
             │  ├─ CoverArt.kt            # 内嵌封面 / 网络封面 + 占位图
             │  ├─ MiniPlayer.kt          # 底部迷你播放条（含进度与错误提示）
-            │  ├─ GlassBottomBar.kt      # 柔光玻璃悬浮底栏
+            │  ├─ MiuixBottomBar.kt      # Miuix FloatingNavigationBar 悬浮底栏封装
             │  ├─ PageTransition.kt      # PageSwitch 页面切换过渡（淡入 + 上移）
             │  ├─ PullToRefresh.kt       # 下拉刷新容器与指示器
             │  └─ SettingsControls.kt    # 设置页通用控件（分组、开关、分段选择）

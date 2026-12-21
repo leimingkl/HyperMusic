@@ -3,7 +3,6 @@ package com.hyper.player.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,10 +13,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import com.hyper.player.ui.components.GlassBarItem
-import com.hyper.player.ui.components.GlassBottomBar
+import com.hyper.player.ui.components.BottomBarTab
 import com.hyper.player.ui.components.MiniPlayer
+import com.hyper.player.ui.components.MiuixBottomBar
 import com.hyper.player.ui.screens.AccountScreen
 import com.hyper.player.ui.screens.AppearanceSettingsScreen
 import com.hyper.player.ui.screens.HomeScreen
@@ -31,21 +29,12 @@ import com.hyper.player.ui.screens.SettingsScreen
 import com.hyper.player.ui.theme.HyperOs4
 import top.yukonga.miuix.kmp.basic.Scaffold
 
-private data class BottomTab(
-    val label: String,
-    val icon: ImageVector,
-)
-
+/** 三个主 tab：发现 / 本地音乐 / 我的，图标统一来自 [AppIcons] */
 private val bottomTabs = listOf(
-    BottomTab("发现", AppIcons.Home),
-    BottomTab("本地音乐", AppIcons.LocalMusic),
-    BottomTab("我的", AppIcons.Mine),
+    BottomBarTab("发现", AppIcons.Home),
+    BottomBarTab("本地音乐", AppIcons.LocalMusic),
+    BottomBarTab("我的", AppIcons.Mine),
 )
-
-/** 悬浮玻璃底栏的 tab 数据（由 [bottomTabs] 派生，保证文字与图标一致） */
-private val glassBarItems = bottomTabs.map { tab ->
-    GlassBarItem(label = tab.label, icon = tab.icon)
-}
 
 /**
  * 应用主框架：底部导航栏 + 迷你播放条 + 三个页面。
@@ -121,10 +110,9 @@ fun MainApp() {
         return
     }
 
-    val dark = isSystemInDarkTheme()
     Scaffold(
         bottomBar = {
-            // 悬浮玻璃底栏：左右内缩 + 圆角，配合 navigationBarsPadding 上浮，脱离屏幕底边
+            // 悬浮底栏（Miuix FloatingNavigationBar）：左右内缩 + navigationBarsPadding，脱离屏幕底边
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -137,11 +125,10 @@ fun MainApp() {
                 verticalArrangement = Arrangement.spacedBy(HyperOs4.GlassBarGap),
             ) {
                 MiniPlayer(onOpenPlayer = { showPlayerDetail = true })
-                GlassBottomBar(
-                    items = glassBarItems,
+                MiuixBottomBar(
+                    tabs = bottomTabs,
                     selectedIndex = selectedIndex,
                     onSelect = { selectedIndex = it },
-                    dark = dark,
                 )
             }
         }

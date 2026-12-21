@@ -33,6 +33,10 @@ android {
 dependencies {
     // Miuix（Compose Multiplatform 版 Android 构件）
     implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc06")
+    // 设置行 / 下拉菜单等 preference 组件（设置页迁移用）
+    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc06")
+    // 可变字重符号图标；直接调用 MiuixIcons.Symbol.* 时必须显式声明（miuix-ui 只是内部 implementation）
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc06")
 
     implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.activity:activity-compose:1.13.1")
