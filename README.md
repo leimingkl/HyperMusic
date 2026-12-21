@@ -19,7 +19,7 @@ AIGC:
 | --- | --- |
 | 项目名 | HyperMusic-基于miuix的音乐播放器 |
 | 应用名（桌面显示） | HyperMusic |
-| 当前包名 / applicationId | `com.miuixmusic.player` |
+| 当前包名 / applicationId | `com.hyper.player` |
 | 规划包名 | `com.hyper.player`（见「包名迁移计划」） |
 | 仓库 | `leimingkl/HyperMusic` |
 | minSdk / targetSdk / compileSdk | 30 / 37 / 37.1 |
@@ -137,7 +137,7 @@ HyperMusic/
       ├─ AndroidManifest.xml         # INTERNET / ACCESS_NETWORK_STATE / 媒体读取权限
       ├─ res/values/{strings,themes}.xml
       ├─ res/mipmap-*/               # 应用图标（自适应图标 + 各密度 PNG）
-      └─ java/com/miuixmusic/player/
+      └─ java/com/hyper/player/
          ├─ MainActivity.kt               # 入口：MiuixTheme + ThemeController + 启动清理缓存 + 自动签到
          ├─ data/
          │  ├─ LocalAudioScanner.kt      # MediaStore 扫描
@@ -180,12 +180,12 @@ adb -s <设备ID> install -r "<apk 路径>"
 
 完整源码工程仍需 Android Studio 才能本地同步与调试（安装 JDK 21 + `Android SDK Platform 37.1` + `Build-Tools 37.0.0`，根目录 `local.properties` 写 `sdk.dir=...`）。
 
-## 包名迁移计划（`com.miuixmusic.player` → `com.hyper.player`）
+## 包名迁移计划（`com.hyper.player` → `com.hyper.player`）
 
-当前代码仍使用 `com.miuixmusic.player`，规划在后续版本统一切到 `com.hyper.player`，需改动：
+当前代码仍使用 `com.hyper.player`，规划在后续版本统一切到 `com.hyper.player`，需改动：
 
 1. `app/build.gradle.kts` 的 `namespace` 与 `defaultConfig.applicationId`。
-2. 源码目录 `app/src/main/java/com/miuixmusic/player/` 整体迁移为 `app/src/main/java/com/hyper/player/`，并同步所有 `package` / `import` 声明。
+2. 源码目录 `app/src/main/java/com/hyper/player/` 整体迁移为 `app/src/main/java/com/hyper/player/`，并同步所有 `package` / `import` 声明。
 3. `AndroidManifest.xml` 中 `.MainActivity` 为相对类名，跟随 namespace 自动生效，无需修改。
 4. 注意：`applicationId` 变更后属于全新应用，旧版已扫描的本地音乐库（SharedPreferences）不会继承，安装后需重新扫描；如需保留数据可临时加 `SharedPreferences` 迁移逻辑。
 

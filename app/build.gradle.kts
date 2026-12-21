@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.miuixmusic.player"
+    namespace = "com.hyper.player"
 
     compileSdk {
         version = release(37) {
@@ -13,7 +13,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.miuixmusic.player"
+        applicationId = "com.hyper.player"
         minSdk = 30
         targetSdk = 37
         versionCode = 1
@@ -40,4 +40,7 @@ dependencies {
     // 基础播放能力
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
+
+    // 媒体通知：MediaSessionCompat + MediaStyle 通知栏播控
+    implementation("androidx.media:media:1.7.0")
 }
