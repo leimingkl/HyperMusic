@@ -144,7 +144,7 @@ fun MainApp() {
                     dark = dark,
                 )
             }
-        },
+        }
     ) { innerPadding ->
         when (selectedIndex) {
             0 -> HomeScreen(innerPadding)

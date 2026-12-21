@@ -51,27 +51,24 @@ fun PageSwitch(
     Box(modifier = modifier.fillMaxSize()) {
         val previous = outgoingKey
         if (previous != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        alpha = (1f - progress.value).coerceIn(0f, 1f)
-                        translationY = -offsetPx * progress.value
-                    },
-            ) {
+            val previousModifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = (1f - progress.value).coerceIn(0f, 1f)
+                    translationY = -offsetPx * progress.value
+                }
+            Box(modifier = previousModifier) {
                 content(previous)
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = progress.value.coerceIn(0f, 1f)
-                    translationY = offsetPx * (1f - progress.value)
-                },
-            ) {
-                content(currentKey)
+        val currentModifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                alpha = progress.value.coerceIn(0f, 1f)
+                translationY = offsetPx * (1f - progress.value)
             }
-        )
+        Box(modifier = currentModifier) {
+            content(currentKey)
+        }
     }
 }
