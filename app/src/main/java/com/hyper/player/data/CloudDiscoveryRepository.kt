@@ -11,9 +11,10 @@ import kotlinx.coroutines.withContext
  *
  * 只负责「取云端数据 + 给出模型」，不持有 UI 状态，也不做展示层拼装，
  * 便于 UI 侧按自己的排版消费；全部接口口径对齐 md3Music 的 Rust 模块：
+ * - 每日推荐：everyday.rs（/everyday_song_recommend → everydayrec.service.kugou.com）
+ * - 私人雷达（私人 FM）：fm.rs（/v2/personal_recommend → persnfm.service.kugou.com）
  * - 推荐歌曲：home.rs（/homediscoverrec/v1/client/home_discover_rec）
  * - 新歌速递：top.rs（/musicadservice/container/v1/newsong_publish）
- * - 榜单目录与榜单歌曲：rank.rs（/ocean/v6/rank/list、/openapi/kmr/v2/rank/audio）
  * - 推荐卡片族：discovery_card.rs（/youth/v1/song/single_card_recommend）
  *
  * 任一接口失败（未登录、风控、网络异常）只让该路数据为空，不影响其余几路；
@@ -29,13 +30,15 @@ object CloudDiscoveryRepository {
 
     /** 发现页聚合数据模型 */
     data class Feed(
+        val daily: List<KugouApi.KugouSong> = emptyList(),
+        val radar: List<KugouApi.KugouSong> = emptyList(),
         val recommend: List<KugouApi.KugouSong> = emptyList(),
         val newSongs: List<KugouApi.KugouSong> = emptyList(),
-        val ranks: List<KugouApi.CloudRank> = emptyList(),
         val cards: List<KugouApi.DiscoveryCard> = emptyList(),
     ) {
         val isEmpty: Boolean
-            get() = recommend.isEmpty() && newSongs.isEmpty() && ranks.isEmpty() && cards.isEmpty()
+            get() = daily.isEmpty() && radar.isEmpty() && recommend.isEmpty() &&
+                newSongs.isEmpty() && cards.isEmpty()
     }
 
     /**
@@ -48,6 +51,24 @@ object CloudDiscoveryRepository {
         val userid = KugouAccountStore.userid(context).orEmpty()
         val token = KugouAccountStore.token(context).orEmpty()
         coroutineScope {
+            val daily = async {
+                if (userid.isBlank()) {
+                    emptyList()
+                } else {
+                    runCatching { KugouApi.everydayRecommend(device, userid, token) }.getOrNull()
+                        .orEmpty()
+                }
+            }
+            val radar = async {
+                if (userid.isBlank()) {
+                    emptyList()
+                } else {
+                    runCatching { KugouApi.personalRadarSongs(device, userid, token) }
+                        .getOrNull()
+                        .orEmpty()
+                        .take(RECOMMEND_PAGE_SIZE)
+                }
+            }
             val recommend = async {
                 runCatching {
                     KugouApi.homeDiscover(device, userid, token, pagesize = RECOMMEND_PAGE_SIZE)
@@ -55,9 +76,6 @@ object CloudDiscoveryRepository {
             }
             val newSongs = async {
                 runCatching { KugouApi.newSongs(device, userid, token) }.getOrDefault(emptyList())
-            }
-            val ranks = async {
-                runCatching { KugouApi.rankList(device, userid, token) }.getOrDefault(emptyList())
             }
             val cards = async {
                 if (!withCards) {
@@ -69,9 +87,10 @@ object CloudDiscoveryRepository {
                 }
             }
             Feed(
+                daily = daily.await(),
+                radar = radar.await(),
                 recommend = recommend.await(),
                 newSongs = newSongs.await(),
-                ranks = ranks.await(),
                 cards = cards.await(),
             )
         }

@@ -1,6 +1,5 @@
 package com.hyper.player.ui.screens
 
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.widget.Toast
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -29,7 +27,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,20 +42,17 @@ import androidx.compose.ui.unit.sp
 import com.hyper.player.data.KugouAccountStore
 import com.hyper.player.data.KugouApi
 import com.hyper.player.data.MyPlaylistStore
-import com.hyper.player.player.CloudPlayback
-import com.hyper.player.player.PlaybackController
 import com.hyper.player.ui.AppIcons
 import com.hyper.player.ui.components.AvatarArt
 import com.hyper.player.ui.components.RemoteCover
 import com.hyper.player.ui.theme.HyperOs4
-import kotlinx.coroutines.launch
 
 /**
  * 我的页（HyperOS 4 设置页样式）。
  *
  * 结构：
  * 1. 账户信息项：主标题固定「酷狗概念版账号」，登录态右侧显示酷狗昵称（取不到回退「酷狗用户 + uid 后四位」），未登录显示「未登录」。
- * 2. 歌单分组：独立卡片，点击卡片原地折叠/展开，折叠态显示歌单数量，展开态直接列出云端歌单，不再跳二级页面。
+ * 2. 歌单分组：独立卡片，点击卡片折叠/展开，「我的歌单」默认展开；点击歌单进入独立二级页查看曲目与排序。
  * 3. 设置分组：独立卡片，点击进入设置二级页。
  *
  * 本页只做展示与导航，不改动任何数据层逻辑。
@@ -68,12 +62,10 @@ fun MineScreen(
     innerPadding: PaddingValues,
     onOpenAccount: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenPlaylist: (KugouApi.KugouPlaylist) -> Unit = {},
 ) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
-    val scope = rememberCoroutineScope()
-    val controller = remember { PlaybackController.get(context) }
-    val playback by controller.state.collectAsState()
 
     var nickname by remember { mutableStateOf<String?>(null) }
     var avatarUrl by remember { mutableStateOf<String?>(null) }
@@ -82,13 +74,8 @@ fun MineScreen(
     var playlists by remember { mutableStateOf<List<KugouApi.KugouPlaylist>>(emptyList()) }
     var playlistNotice by remember { mutableStateOf<String?>(null) }
     var playlistsLoading by remember { mutableStateOf(false) }
-    var playlistsExpanded by remember { mutableStateOf(false) }
+    var playlistsExpanded by remember { mutableStateOf(true) }
     var playlistReload by remember { mutableIntStateOf(0) }
-    // 歌单展开态：同一时间只展开一个歌单，点击歌单行进入/收起其歌曲列表（不再直接播放）
-    var expandedListId by remember { mutableStateOf<String?>(null) }
-    var playlistSongs by remember { mutableStateOf<List<KugouApi.KugouSong>>(emptyList()) }
-    var songsLoading by remember { mutableStateOf(false) }
-    var songsFailed by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val uid = KugouAccountStore.userid(context)
@@ -136,7 +123,7 @@ fun MineScreen(
         }
     }
 
-    // 点击歌单：首次点开加载曲目并原地展示列表，再次点击收起；播放交给列表内单曲点击
+    // 点击歌单：进入独立的歌单二级页查看曲目，本页不再原地展开，也不再直接播放整单
     val onPlaylistClick: (KugouApi.KugouPlaylist) -> Unit = { playlist ->
         when {
             !signedIn -> {
@@ -147,38 +134,7 @@ fun MineScreen(
                 Toast.makeText(context, "该歌单暂无可查看曲目", Toast.LENGTH_SHORT).show()
             }
 
-            expandedListId == playlist.listId -> {
-                expandedListId = null
-            }
-
-            else -> {
-                expandedListId = playlist.listId
-                playlistSongs = emptyList()
-                songsFailed = false
-                val uid = KugouAccountStore.userid(context)
-                val token = KugouAccountStore.token(context)
-                if (uid == null || token == null) {
-                    songsFailed = true
-                } else {
-                    songsLoading = true
-                    scope.launch {
-                        val songs = runCatching {
-                            KugouApi.playlistSongs(
-                                KugouAccountStore.device(context),
-                                uid,
-                                token,
-                                playlist.listId,
-                            )
-                        }.getOrNull()
-                        songsLoading = false
-                        if (songs == null) {
-                            songsFailed = true
-                        } else {
-                            playlistSongs = songs
-                        }
-                    }
-                }
-            }
+            else -> onOpenPlaylist(playlist)
         }
     }
 
@@ -214,20 +170,10 @@ fun MineScreen(
             playlists = playlists,
             notice = playlistNotice,
             loading = playlistsLoading,
-            expandedListId = expandedListId,
-            songs = playlistSongs,
-            songsLoading = songsLoading,
-            songsFailed = songsFailed,
-            playingHash = playback.current?.takeIf { it.isCloud }?.hash,
             dark = dark,
             onToggle = { playlistsExpanded = !playlistsExpanded },
             onRefresh = { playlistReload += 1 },
             onPlaylistClick = onPlaylistClick,
-            onSongClick = { index ->
-                if (playlistSongs.isNotEmpty() && index in playlistSongs.indices) {
-                    controller.playCloud(CloudPlayback.toQueue(playlistSongs), index)
-                }
-            },
         )
 
         GroupCard(dark = dark) {
@@ -305,7 +251,7 @@ private fun AccountEntryRow(
 }
 
 /**
- * 歌单分组：标题行原地折叠，展开后列出歌单；点击歌单原地展开其曲目列表，点曲目单曲播放。
+ * 歌单分组：标题行原地折叠，展开后列出歌单；点击歌单进入独立二级页查看曲目与排序。
  */
 @Composable
 private fun PlaylistSection(
@@ -314,16 +260,10 @@ private fun PlaylistSection(
     playlists: List<KugouApi.KugouPlaylist>,
     notice: String?,
     loading: Boolean,
-    expandedListId: String?,
-    songs: List<KugouApi.KugouSong>,
-    songsLoading: Boolean,
-    songsFailed: Boolean,
-    playingHash: String?,
     dark: Boolean,
     onToggle: () -> Unit,
     onRefresh: () -> Unit,
     onPlaylistClick: (KugouApi.KugouPlaylist) -> Unit,
-    onSongClick: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -390,23 +330,11 @@ private fun PlaylistSection(
                             .background(HyperOs4.dividerSubtle(dark)),
                     )
                 }
-                val listExpanded = expandedListId != null && expandedListId == playlist.listId
                 PlaylistFoldRow(
                     playlist = playlist,
-                    expanded = listExpanded,
                     dark = dark,
                     onClick = { onPlaylistClick(playlist) },
                 )
-                if (listExpanded) {
-                    PlaylistSongsBlock(
-                        songs = songs,
-                        loading = songsLoading,
-                        failed = songsFailed,
-                        playingHash = playingHash,
-                        dark = dark,
-                        onSongClick = onSongClick,
-                    )
-                }
                 if (index != playlists.lastIndex) {
                     Box(
                         modifier = Modifier
@@ -421,11 +349,10 @@ private fun PlaylistSection(
     }
 }
 
-/** 折叠区内的歌单行：封面 + 名称 + 曲目数，点击进入/收起该歌单歌曲列表 */
+/** 折叠区内的歌单行：封面 + 名称 + 曲目数，点击进入该歌单二级页 */
 @Composable
 private fun PlaylistFoldRow(
     playlist: KugouApi.KugouPlaylist,
-    expanded: Boolean,
     dark: Boolean,
     onClick: () -> Unit,
 ) {
@@ -450,14 +377,14 @@ private fun PlaylistFoldRow(
                 style = TextStyle(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Normal,
-                    color = if (expanded) HyperOs4.accent(dark) else HyperOs4.title(dark),
+                    color = HyperOs4.title(dark),
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(3.dp))
             BasicText(
-                text = if (expanded) "收起曲目" else "${playlist.songCount} 首 · 点击查看曲目",
+                text = "${playlist.songCount} 首 · 点击进入歌单",
                 style = HyperOs4.itemSubtitle(dark),
                 maxLines = 1,
             )
@@ -467,140 +394,11 @@ private fun PlaylistFoldRow(
             contentDescription = null,
             colorFilter = ColorFilter.tint(HyperOs4.arrow(dark)),
             modifier = Modifier
-                .size(14.dp)
-                .rotate(if (expanded) 90f else 0f),
+                .size(14.dp),
         )
     }
 }
 
-/** 歌单曲目列表：封面 + 歌名 + 歌手，单点播放该曲 */
-@Composable
-private fun PlaylistSongsBlock(
-    songs: List<KugouApi.KugouSong>,
-    loading: Boolean,
-    failed: Boolean,
-    playingHash: String?,
-    dark: Boolean,
-    onSongClick: (Int) -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 60.dp, end = HyperOs4.CardPaddingH, bottom = 8.dp)
-            .clip(HyperOs4.InnerShape)
-            .background(HyperOs4.card(dark)),
-    ) {
-        when {
-            loading -> PlaylistSongsHint(text = "曲目加载中…", dark = dark)
-            failed -> PlaylistSongsHint(text = "曲目加载失败，点击歌单名重试", dark = dark)
-            songs.isEmpty() -> PlaylistSongsHint(text = "该歌单暂无曲目", dark = dark)
-            else -> Column {
-                songs.forEachIndexed { index, song ->
-                    val current = playingHash != null && playingHash == song.hash
-                    PlaylistSongRow(
-                        song = song,
-                        index = index + 1,
-                        current = current,
-                        dark = dark,
-                        onClick = { onSongClick(index) },
-                    )
-                    if (index != songs.lastIndex) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 12.dp)
-                                .height(0.6.dp)
-                                .background(HyperOs4.dividerSubtle(dark)),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 曲目加载中的占位提示 */
-@Composable
-private fun PlaylistSongsHint(text: String, dark: Boolean) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 14.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        BasicText(
-            text = text,
-            style = HyperOs4.itemSubtitle(dark),
-        )
-    }
-}
-
-/** 歌单内单曲行：序号或播放态 + 歌名 + 歌手 */
-@Composable
-private fun PlaylistSongRow(
-    song: KugouApi.KugouSong,
-    index: Int,
-    current: Boolean,
-    dark: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(modifier = Modifier.width(24.dp), contentAlignment = Alignment.Center) {
-            if (current) {
-                Image(
-                    painter = rememberVectorPainter(AppIcons.MusicNote),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(HyperOs4.accent(dark)),
-                    modifier = Modifier.size(13.dp),
-                )
-            } else {
-                BasicText(
-                    text = index.toString(),
-                    style = TextStyle(fontSize = 11.sp, color = HyperOs4.hint(dark)),
-                )
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            BasicText(
-                text = song.name,
-                style = TextStyle(
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Normal,
-                    color = if (current) HyperOs4.accent(dark) else HyperOs4.title(dark),
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            BasicText(
-                text = song.artist.ifBlank { "未知歌手" },
-                style = HyperOs4.itemSubtitle(dark),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        BasicText(
-            text = formatSongDuration(song.durationSec),
-            style = TextStyle(fontSize = 11.sp, color = HyperOs4.hint(dark)),
-        )
-    }
-}
-
-/** 秒数格式化为 m:ss，歌单内展示用 */
-private fun formatSongDuration(seconds: Int): String {
-    if (seconds <= 0) return "--:--"
-    val m = seconds / 60
-    val s = seconds % 60
-    return "${m}:${if (s < 10) "0${s}" else s.toString()}"
-}
 
 /** 单行菜单卡片（设置分组用） */
 @Composable

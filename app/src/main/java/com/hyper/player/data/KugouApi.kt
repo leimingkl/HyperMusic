@@ -40,7 +40,12 @@ object KugouApi {
     const val UA_REPORT = "Android13-1070-10566-201-0-ReportPlaySongToServerProtocol-wifi"
 
     const val HOST_GATEWAY = "https://gateway.kugou.com"
-    /** 公开搜索服务：/search/song 分页检索歌曲，无需网关签名 */
+    /**
+     * 旧版公开搜索服务（mobilecdn）：`/search/song` 无需网关签名。
+     *
+     * 该域名在部分网络环境已被下线/风控，只作为 [searchSongs] 的兜底通道保留；
+     * 主通道是网关 `/song_search_v2`（[ROUTER_SEARCH_SONG]）。
+     */
     const val HOST_SEARCH = "https://mobilecdn.kugou.com/api/v3"
     const val HOST_LOGIN = "https://login-user.kugou.com"
     const val HOST_VIP = "https://kugouvip.kugou.com"
@@ -48,6 +53,18 @@ object KugouApi {
 
     /** 云歌单服务路由：用户歌单列表 / 歌单歌曲（md3Music user.rs、playlist.rs 的 x-router） */
     const val ROUTER_CLOUD_LIST = "cloudlist.service.kugou.com"
+
+    /** 歌曲搜索服务路由：网关 `/song_search_v2` 的 x-router（md3Music search.rs） */
+    const val ROUTER_SEARCH_SONG = "songsearch.kugou.com"
+
+    /** 每日推荐服务路由：网关 `/everyday_song_recommend` 的 x-router（md3Music everyday.rs） */
+    const val ROUTER_EVERYDAY_REC = "everydayrec.service.kugou.com"
+
+    /** 私人雷达（私人 FM）服务路由：网关 `/v2/personal_recommend` 的 x-router（md3Music fm.rs） */
+    const val ROUTER_PERSONAL_FM = "persnfm.service.kugou.com"
+
+    /** 私人雷达请求里上游固定的 fakem 值（md3Music fm.rs build_personal_fm_params 原样透传） */
+    private const val FM_FAKEM = "ca981cfc583a4c37f28d2d49000013c16a0a"
 
     // ==================== 播放地址常量（对齐 md3Music song_url_new.rs） ====================
 
@@ -1488,6 +1505,14 @@ object KugouApi {
     /**
      * 云端歌曲搜索：keyword + page + pagesize 分页，结果复用 [songListOf] 的防御式解析，
      * 保证与发现页 / 歌单的歌曲结构一致。
+     *
+     * 通道顺序（对齐 md3Music search.rs）：
+     * 1. 主通道 `GET {gateway}/song_search_v2`，header `x-router: songsearch.kugou.com`，
+     *    `platform=WebFilter` 且带 Android 网关签名；
+     * 2. 主通道无数据时回退旧版 `GET {mobilecdn}/search/song`。
+     *
+     * 返回值语义：`null` 表示两个通道都请求失败（网络异常 / 风控），空列表表示确实无命中，
+     * 调用方据此区分「网络异常」与「没有找到相关歌曲」。
      */
     suspend fun searchSongs(
         device: Device,
@@ -1497,12 +1522,57 @@ object KugouApi {
     ): List<KugouSong>? {
         val trimmed = keyword.trim()
         if (trimmed.isEmpty()) return emptyList()
-        val params = baseParams(device, null, null)
-        params["keyword"] = trimmed
-        params["page"] = page.toString()
-        params["pagesize"] = pagesize.toString()
-        params["showtype"] = "1"
-        // 公开搜索接口不校验网关签名，signed=false 避免带上无意义的 signature 参数
+        val gatewayResult = searchSongsGateway(device, trimmed, page, pagesize)
+        if (!gatewayResult.isNullOrEmpty()) return gatewayResult
+        val legacyResult = searchSongsLegacy(device, trimmed, page, pagesize)
+        if (!legacyResult.isNullOrEmpty()) return legacyResult
+        // 主通道成功但确实无命中时保留空列表，只有主通道失败才回落到兜底通道的结果
+        if (gatewayResult != null) return gatewayResult
+        return legacyResult
+    }
+
+    /** 搜索主通道：网关 `/song_search_v2`（md3Music search.rs handle） */
+    private suspend fun searchSongsGateway(
+        device: Device,
+        keyword: String,
+        page: Int,
+        pagesize: Int,
+    ): List<KugouSong>? {
+        val params = baseParams(device, null, null).apply {
+            put("keyword", keyword)
+            put("page", page.toString())
+            put("pagesize", pagesize.toString())
+            put("platform", "WebFilter")
+            put("iscorrection", "1")
+            put("albumhide", "0")
+            put("nocollect", "0")
+        }
+        val json = send(
+            method = "GET",
+            url = "$HOST_GATEWAY/song_search_v2",
+            params = params,
+            body = null,
+            device = device,
+            xRouter = ROUTER_SEARCH_SONG,
+        ) ?: return null
+        // 上游业务失败（status=0，如风控 / 参数被拒）时不能当作「无结果」
+        if (isUpstreamFailure(json)) return null
+        return songListOf(json)
+    }
+
+    /** 搜索兜底通道：旧版 mobilecdn `/search/song`（无需网关签名） */
+    private suspend fun searchSongsLegacy(
+        device: Device,
+        keyword: String,
+        page: Int,
+        pagesize: Int,
+    ): List<KugouSong>? {
+        val params = baseParams(device, null, null).apply {
+            put("keyword", keyword)
+            put("page", page.toString())
+            put("pagesize", pagesize.toString())
+            put("showtype", "1")
+        }
         val json = send(
             method = "GET",
             url = "$HOST_SEARCH/search/song",
@@ -1511,6 +1581,89 @@ object KugouApi {
             device = device,
             signed = false,
         ) ?: return null
+        if (isUpstreamFailure(json)) return null
+        return songListOf(json)
+    }
+
+    /**
+     * 每日推荐：POST `{gateway}/everyday_song_recommend`
+     *
+     * 对齐 md3Music everyday.rs / recommend_songs.js：body 只有 platform / userid，
+     * header `x-router: everydayrec.service.kugou.com`，走 Android 网关签名；
+     * 未登录（userid 为空）时按上游口径传 0。失败返回 null（区分于「当日无推荐」）。
+     */
+    suspend fun everydayRecommend(
+        device: Device,
+        userid: String,
+        token: String,
+    ): List<KugouSong>? {
+        val params = baseParams(device, userid, token)
+        val body = JSONObject()
+            .put("platform", "android")
+            .put("userid", userid.ifBlank { "0" })
+            .toString()
+        val json = send(
+            method = "POST",
+            url = "$HOST_GATEWAY/everyday_song_recommend",
+            params = params,
+            body = body,
+            device = device,
+            userid = userid,
+            token = token,
+            xRouter = ROUTER_EVERYDAY_REC,
+        ) ?: return null
+        if (isUpstreamFailure(json)) return null
+        return songListOf(json)
+    }
+
+    /**
+     * 私人雷达（私人 FM）：POST `{gateway}/v2/personal_recommend`
+     *
+     * 对齐 md3Music fm.rs `build_personal_fm_params` / `handle_personal_fm`：
+     * params 含 appid=3116、clienttime（毫秒）、mid、action=play、platform=ios、
+     * area_code=1、m_type=1、mode=normal、fakem 固定值，`key` 为
+     * md5(appid + ROUTE + clientver + clienttimeMs)（helper.rs sign_params_key），
+     * header `x-router: persnfm.service.kugou.com`。
+     *
+     * 返回体歌曲数组位于 `data.song_list` / `data.songs` / `data.list` / `data.info`，
+     * [songListOf] 已覆盖这些键位。该接口需要登录态，未登录返回 null。
+     */
+    suspend fun personalRadarSongs(
+        device: Device,
+        userid: String,
+        token: String,
+    ): List<KugouSong>? {
+        if (userid.isBlank()) return null
+        val clientMs = System.currentTimeMillis().toString()
+        val params = baseParams(device, userid, token).apply {
+            // 该接口的 clienttime 口径是毫秒（其余网关接口为秒），会覆盖 baseParams 的秒值
+            put("clienttime", clientMs)
+            put("action", "play")
+            put("recommend_source_locked", "0")
+            put("song_pool_id", "0")
+            put("callerid", "0")
+            put("m_type", "1")
+            put("platform", "ios")
+            put("area_code", "1")
+            put("remain_songcnt", "0")
+            put("is_overplay", "0")
+            put("mode", "normal")
+            put("fakem", FM_FAKEM)
+            put("key", signParamsKey(clientMs))
+            put("kguid", userid)
+            put("vip_type", "0")
+        }
+        val json = send(
+            method = "POST",
+            url = "$HOST_GATEWAY/v2/personal_recommend",
+            params = params,
+            body = null,
+            device = device,
+            userid = userid,
+            token = token,
+            xRouter = ROUTER_PERSONAL_FM,
+        ) ?: return null
+        if (isUpstreamFailure(json)) return null
         return songListOf(json)
     }
 
@@ -2108,8 +2261,12 @@ object KugouApi {
         val albumInfo = json.optJSONObject("album_info")
         val audioInfo = json.optJSONObject("audio_info")
         val transParam = json.optJSONObject("trans_param")
-        var title = optText(json, "songname", "SongName", "name", "ori_audio_name").trim()
+        var title = optText(json, "songname", "SongName", "name", "ori_audio_name", "audio_name").trim()
         var artist = optText(json, "singername", "SingerName", "author_name", "artist_name").trim()
+        // `/song_search_v2` 等接口只下发歌手数组（Singers / singerinfo / authors），需拼成一行
+        if (artist.isEmpty()) {
+            artist = singerNamesOf(json)
+        }
         // 该接口常见只有 filename（形如「歌手 - 歌名.mp3」），缺歌名时按分隔符拆解
         val fileName = optText(json, "filename", "FileName")
         if (title.isEmpty() && fileName.isNotEmpty()) {
@@ -2128,6 +2285,14 @@ object KugouApi {
             if (artist.isEmpty()) artist = split.first
             title = split.second
         }
+        // 歌名已单独下发、歌手却为空时，用 filename（形如「歌手 - 歌名.mp3」）补齐歌手，
+        // 且仅在拆出的歌名与当前歌名一致时才采纳，避免把不同的歌硬扣到别人名下。
+        if (artist.isEmpty() && fileName.isNotEmpty()) {
+            val base = fileName.substringBeforeLast('.', fileName).trim()
+            splitArtistAndTitle(base, force = true)?.let { split ->
+                if (split.second.trim() == title.trim()) artist = split.first
+            }
+        }
         if (title.isEmpty() && artist.isEmpty()) return null
         val rawDuration = optInt(
             json,
@@ -2140,12 +2305,14 @@ object KugouApi {
         ).let { if (it > 0) it else optInt(audioInfo, 0, "timelength", "duration") }
         // 封面统一走 KugouImageUrls：补 https、替换 {size} 尺寸占位、修正旧图片域。
         // 上游常见形态 stdmusic/{size}/xxx.jpg 原样下发给图片加载层必然 404。
-        val cover = KugouImageUrls.cover(optText(json, "sizable_cover", "img", "cover_url", "cover"))
+        val cover = KugouImageUrls.cover(
+            optText(json, "sizable_cover", "img", "Image", "image", "imgurl", "cover_url", "cover")
+        )
             .ifBlank { KugouImageUrls.cover(optText(albumInfo, "sizable_cover", "img", "cover")) }
             .ifBlank { KugouImageUrls.unionCover(optText(transParam, "union_cover", "cover")) }
         // 取播放地址所需的标识：顶层缺失时从 audio_info / album_info 兜底
-        val hash = optText(json, "hash")
-            .ifBlank { optText(audioInfo, "hash") }
+        val hash = optText(json, "hash", "FileHash", "Hash", "hash_128", "hash_320", "hash_flac")
+            .ifBlank { optText(audioInfo, "hash", "hash_128") }
             .ifBlank { optText(albumInfo, "hash") }
             .ifBlank { optText(transParam, "hash") }
         val albumAudioId = optLong(
@@ -2153,14 +2320,18 @@ object KugouApi {
             0L,
             "album_audio_id",
             "albumaudioid",
+            "AlbumAudioID",
+            "EMixSongID",
+            "MixSongID",
             "audioid",
+            "Audioid",
         ).let { if (it > 0L) it else optLong(audioInfo, 0L, "album_audio_id", "audioid") }
             .let { if (it > 0L) it else optLong(albumInfo, 0L, "album_audio_id", "audioid") }
-        val albumId = optText(json, "album_id")
+        val albumId = optText(json, "album_id", "AlbumID", "AlbumId", "albumid")
             .ifBlank { optText(audioInfo, "album_id") }
             .ifBlank { optText(albumInfo, "album_id") }
             .ifBlank { optText(albumInfo, "id") }
-        val album = optText(json, "album_name", "albumname")
+        val album = optText(json, "album_name", "albumname", "AlbumName")
             .ifBlank { optText(albumInfo, "album_name", "albumname", "name") }
         return KugouSong(
             name = title.ifBlank { "未知歌曲" },
@@ -2179,6 +2350,31 @@ object KugouApi {
         raw <= 0 -> 0
         raw > 10_000 -> raw / 1000
         else -> raw
+    }
+
+    /**
+     * 从歌手数组拼接歌手名（对齐 Dart `KugouSongDetail.fromJson`）：
+     * 支持 `Singers / singers / singerinfo / authors` 四种键，元素可能是对象（取 name/Name）或纯字符串。
+     */
+    private fun singerNamesOf(json: JSONObject): String {
+        val array = listOf("Singers", "singers", "singerinfo", "authors")
+            .mapNotNull { json.optJSONArray(it) }
+            .firstOrNull() ?: return ""
+        val names = mutableListOf<String>()
+        for (index in 0 until array.length()) {
+            when (val item = array.opt(index)) {
+                is JSONObject -> {
+                    val name = optText(item, "name", "Name", "singername", "author_name")
+                    if (name.isNotEmpty()) names.add(name)
+                }
+                null -> Unit
+                else -> {
+                    val text = item.toString().trim()
+                    if (text.isNotEmpty() && text != "null") names.add(text)
+                }
+            }
+        }
+        return names.joinToString("、")
     }
 
     /** 取字段文本：兼容 String / Int / Long，缺失或 "null" 一律视为空 */
@@ -2205,6 +2401,20 @@ object KugouApi {
             if (parsed != null) return parsed
         }
         return fallback
+    }
+
+    /**
+     * 上游业务失败判定：酷狗网关用 `status`（偶发 `err_code`）标记业务结果，
+     * `status=0` 表示风控 / 参数被拒等失败。此时不能当作「成功但无结果」，
+     * 否则前端会误报「没有找到相关歌曲」。
+     */
+    private fun isUpstreamFailure(json: JSONObject): Boolean {
+        if (json.has("status")) {
+            val status = optInt(json, 1, "status")
+            return status == 0
+        }
+        val errCode = optInt(json, 0, "err_code", "errcode")
+        return errCode != 0 && json.optJSONObject("data") == null
     }
 
     // ==================== 内部实现 ====================
@@ -2597,8 +2807,9 @@ object KugouApi {
     }
 
     /**
-     * 防御式歌曲列表解析（对齐 Dart `parseHomeDiscoverSongs`）：
-     * `data` 可能直接是数组，也可能再裹一层 `song_list / songs / list / info / data / items`；
+     * 防御式歌曲列表解析（对齐 Dart `KugouSearchResult.fromJson` / `parseHomeDiscoverSongs`）：
+     * `data` 可能直接是数组，也可能再裹一层 `lists / song_list / songs / list / info / data / items`；
+     * `/song_search_v2`、`/everyday_song_recommend` 的歌曲数组键为 `lists`，必须包含。
      * 单个条目解析失败只跳过该条，不影响同批其它歌曲。
      */
     private fun songListOf(json: JSONObject): List<KugouSong> {
@@ -2607,11 +2818,30 @@ object KugouApi {
             when (value) {
                 is JSONArray -> arrays.add(value)
                 is JSONObject -> {
-                    for (key in listOf("song_list", "songs", "list", "info", "data", "items", "songlist")) {
+                    for (key in listOf(
+                        "lists",
+                        "song_list",
+                        "songs",
+                        "list",
+                        "info",
+                        "data",
+                        "items",
+                        "songlist",
+                    )) {
                         val inner = value.opt(key)
                         if (inner is JSONArray) {
                             arrays.add(inner)
                             return
+                        }
+                        // data.lists 之类的两层嵌套再取一层数组
+                        if (inner is JSONObject) {
+                            val deep = listOf("lists", "song_list", "songs", "list", "info", "items")
+                                .mapNotNull { inner.optJSONArray(it) }
+                                .firstOrNull()
+                            if (deep != null) {
+                                arrays.add(deep)
+                                return
+                            }
                         }
                     }
                 }

@@ -19,11 +19,14 @@ import com.hyper.player.ui.components.GlassBarItem
 import com.hyper.player.ui.components.GlassBottomBar
 import com.hyper.player.ui.components.MiniPlayer
 import com.hyper.player.ui.screens.AccountScreen
+import com.hyper.player.ui.screens.AppearanceSettingsScreen
 import com.hyper.player.ui.screens.HomeScreen
 import com.hyper.player.ui.screens.LocalMusicScreen
 import com.hyper.player.ui.screens.MineScreen
+import com.hyper.player.ui.screens.MyPlaylistDetailScreen
 import com.hyper.player.ui.screens.NetworkCacheScreen
 import com.hyper.player.ui.screens.PlayerDetailScreen
+import com.hyper.player.ui.screens.PlaybackSettingsScreen
 import com.hyper.player.ui.screens.SettingsScreen
 import com.hyper.player.ui.theme.HyperOs4
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -54,6 +57,26 @@ fun MainApp() {
     var showAccount by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showNetworkCache by rememberSaveable { mutableStateOf(false) }
+    var showAppearance by rememberSaveable { mutableStateOf(false) }
+    var showPlaybackSettings by rememberSaveable { mutableStateOf(false) }
+
+    // 歌单二级页：从「我的」页点击歌单进入，返回时回到我的页（空串表示当前不在该页）
+    var playlistDetailId by rememberSaveable { mutableStateOf("") }
+    var playlistDetailTitle by rememberSaveable { mutableStateOf("") }
+    var playlistDetailCover by rememberSaveable { mutableStateOf("") }
+    var playlistDetailCount by rememberSaveable { mutableIntStateOf(0) }
+
+    if (playlistDetailId.isNotBlank()) {
+        BackHandler { playlistDetailId = "" }
+        MyPlaylistDetailScreen(
+            playlistId = playlistDetailId,
+            title = playlistDetailTitle,
+            cover = playlistDetailCover.takeIf { it.isNotBlank() },
+            songCount = playlistDetailCount,
+            onBack = { playlistDetailId = "" },
+        )
+        return
+    }
 
     if (showAccount) {
         BackHandler { showAccount = false }
@@ -68,11 +91,26 @@ fun MainApp() {
         return
     }
 
+    // 三级页：设置 → 外观 / 播放，返回时回到设置页
+    if (showAppearance) {
+        BackHandler { showAppearance = false }
+        AppearanceSettingsScreen(onBack = { showAppearance = false })
+        return
+    }
+
+    if (showPlaybackSettings) {
+        BackHandler { showPlaybackSettings = false }
+        PlaybackSettingsScreen(onBack = { showPlaybackSettings = false })
+        return
+    }
+
     if (showSettings) {
         BackHandler { showSettings = false }
         SettingsScreen(
             onBack = { showSettings = false },
             onOpenNetworkCache = { showNetworkCache = true },
+            onOpenAppearance = { showAppearance = true },
+            onOpenPlayback = { showPlaybackSettings = true },
         )
         return
     }
@@ -115,6 +153,12 @@ fun MainApp() {
                 innerPadding = innerPadding,
                 onOpenAccount = { showAccount = true },
                 onOpenSettings = { showSettings = true },
+                onOpenPlaylist = { playlist ->
+                    playlistDetailTitle = playlist.name
+                    playlistDetailCover = playlist.cover.orEmpty()
+                    playlistDetailCount = playlist.songCount
+                    playlistDetailId = playlist.listId
+                },
             )
         }
     }

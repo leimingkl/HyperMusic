@@ -12,9 +12,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
+import com.hyper.player.data.AppSettings
 import com.hyper.player.data.AudioCacheManager
 import com.hyper.player.data.CheckinManager
 import com.hyper.player.data.KugouAccountSync
+import com.hyper.player.player.CloudPlayback
 import com.hyper.player.player.PlaybackNotificationManager
 import com.hyper.player.ui.MainApp
 import kotlinx.coroutines.launch
@@ -29,6 +31,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 通知渠道尽早建好，播放时前台服务才能直接挂出媒体通知
         PlaybackNotificationManager.ensureChannel(applicationContext)
+        // 冷启动先载入偏好，再把持久化的音质档位同步给云端解析入口
+        AppSettings.init(applicationContext)
+        CloudPlayback.setQuality(AppSettings.quality.value)
         setContent {
             val controller = remember { ThemeController(ColorSchemeMode.System) }
             // Android 13+ 通知需要运行时授权，否则媒体通知不显示

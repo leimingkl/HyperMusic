@@ -56,7 +56,7 @@ import com.hyper.player.ui.components.RemoteCover
 import com.hyper.player.ui.theme.HyperOs4
 import kotlinx.coroutines.launch
 
-/** 单页搜索结果数量，与云端 /search/song 默认 pagesize 对齐 */
+/** 单页搜索结果数量，与云端 /song_search_v2 默认 pagesize 对齐 */
 private const val SEARCH_PAGE_SIZE = 30
 
 /**
@@ -96,7 +96,12 @@ fun CloudSearchScreen(
         val device = KugouAccountStore.device(context)
         val songs = runCatching { KugouApi.searchSongs(device, query, pageToLoad, SEARCH_PAGE_SIZE) }.getOrNull()
         if (songs == null) {
+            // 返回 null 只代表请求失败（网络异常 / 上游风控），与「有响应但零命中」严格区分：
+            // 首屏失败展示可重试的错误卡片；加载更多失败只轻提示，不打断已有结果。
             failed = true
+            if (append) {
+                Toast.makeText(context, "加载更多失败，请检查网络后重试", Toast.LENGTH_SHORT).show()
+            }
         } else {
             results = if (append) results + songs else songs
             page = pageToLoad
@@ -233,8 +238,8 @@ fun CloudSearchScreen(
             )
 
             failed && results.isEmpty() -> SearchStateCard(
-                title = "搜索失败",
-                subtitle = "网络异常或服务暂不可用，可重试",
+                title = "网络异常，搜索失败",
+                subtitle = "未能连上云端搜索服务，请检查网络后重试",
                 actionText = "重试",
                 dark = dark,
                 onAction = { scope.launch { load(1, append = false) } },

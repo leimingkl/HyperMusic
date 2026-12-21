@@ -9,7 +9,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,7 +29,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,7 +55,6 @@ import com.hyper.player.ui.components.PullRefreshIndicator
 import com.hyper.player.ui.components.RemoteCover
 import com.hyper.player.ui.components.rememberPullRefresh
 import com.hyper.player.ui.theme.HyperOs4
-import kotlinx.coroutines.launch
 import java.time.LocalTime
 
 /**
@@ -69,23 +66,22 @@ import java.time.LocalTime
 private object DiscoveryCache {
     var feed: CloudDiscoveryRepository.Feed? = null
     var localAudios: List<LocalAudio> = emptyList()
-    var queue: List<LocalAudio> = emptyList()
     var loaded = false
 }
 
 /**
  * 发现页（首页），HyperOS 4 风格。
  *
- * 数据全部来自 [CloudDiscoveryRepository]：推荐歌曲（home.rs）、新歌速递（top.rs）、
- * 榜单目录（rank.rs）、推荐卡片族（discovery_card.rs）。
- * 页面结构：问候 + 每日推荐 / 私人雷达双卡 + 榜单横滑 + 推荐卡片组 + 为你推荐列表。
+ * 数据全部来自 [CloudDiscoveryRepository]：每日推荐（everyday.rs）、私人雷达（fm.rs）、
+ * 推荐歌曲（home.rs）、新歌速递（top.rs）、推荐卡片族（discovery_card.rs）。
+ * 分区顺序对齐 md3Music discover_sections.dart：每日推荐 / 私人雷达双卡 → 推荐卡片族 →
+ * 为你推荐列表；榜单（rank.rs 属独立榜单页，发现页无对应分区）不再出现在发现页。
  * 云端为空或失败时回退本地扫描结果，并保留空态 / 失败态提示与重试入口。
  */
 @Composable
 fun HomeScreen(innerPadding: PaddingValues) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
-    val scope = rememberCoroutineScope()
     val controller = remember { PlaybackController.get(context) }
     val playback by controller.state.collectAsState()
 
@@ -99,9 +95,6 @@ fun HomeScreen(innerPadding: PaddingValues) {
 
     // 云端为空时用于兜底的本地歌曲
     var localAudios by remember { mutableStateOf<List<LocalAudio>>(DiscoveryCache.localAudios) }
-    // 双卡「播放全部」使用的队列：优先云端推荐，其次新歌，最后本地
-    var queue by remember { mutableStateOf<List<LocalAudio>>(DiscoveryCache.queue) }
-    var playingRankId by remember { mutableStateOf<Int?>(null) }
 
     // 发现页搜索：true 时整页切换为云端搜索结果页（与本地音乐页搜索状态完全独立）
     var searchActive by remember { mutableStateOf(false) }
@@ -137,8 +130,6 @@ fun HomeScreen(innerPadding: PaddingValues) {
         feed = result
         failed = result == null
         localAudios = LocalAudioStore.load(context)
-        val cloud = result?.recommend.orEmpty().ifEmpty { result?.newSongs.orEmpty() }
-        queue = if (cloud.isNotEmpty()) CloudPlayback.toQueue(cloud) else localAudios
         loading = false
         refreshing = false
         pullRefresh.reset()
@@ -147,7 +138,6 @@ fun HomeScreen(innerPadding: PaddingValues) {
         if (result != null) {
             DiscoveryCache.feed = result
             DiscoveryCache.localAudios = localAudios
-            DiscoveryCache.queue = queue
             DiscoveryCache.loaded = true
         }
     }
@@ -169,11 +159,14 @@ fun HomeScreen(innerPadding: PaddingValues) {
     }
 
     val safeFeed = feed
+    val daily = safeFeed?.daily.orEmpty()
+    val radar = safeFeed?.radar.orEmpty()
     val recommend = safeFeed?.recommend.orEmpty()
     val newSongs = safeFeed?.newSongs.orEmpty()
-    val ranks = safeFeed?.ranks.orEmpty()
     val cards = safeFeed?.cards.orEmpty()
-    val cloudEmpty = recommend.isEmpty() && newSongs.isEmpty() && ranks.isEmpty() && cards.isEmpty()
+    val loggedIn = KugouAccountStore.isLoggedIn(context)
+    val cloudEmpty = daily.isEmpty() && radar.isEmpty() && recommend.isEmpty() &&
+        newSongs.isEmpty() && cards.isEmpty()
 
     LazyColumn(
         modifier = Modifier
@@ -234,17 +227,18 @@ fun HomeScreen(innerPadding: PaddingValues) {
             HomeSearchEntry(dark = dark, onClick = { searchActive = true })
         }
 
-        // 每日推荐 / 私人雷达
+        // 每日推荐（everyday.rs）/ 私人雷达（fm.rs），口径对齐 md3Music 发现页 personalFm、daily 分区
         item(key = "topCards") {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 HomeRecommendCard(
                     title = "每日推荐",
-                    subtitle = recommend.firstOrNull()?.name ?: (localAudios.firstOrNull()?.title ?: "暂无推荐"),
-                    hint = if (queue.isEmpty()) "去本地音乐扫描" else "为你精选 ${queue.size} 首",
+                    subtitle = daily.firstOrNull()?.name
+                        ?: if (loggedIn) "暂无推荐" else "登录后可用",
+                    hint = if (daily.isEmpty()) "暂无曲目" else "共 ${daily.size} 首",
                     darkBrush = HyperOs4.recommendBrush(),
                     onClick = {
-                        if (queue.isNotEmpty()) {
-                            controller.playAll(queue, 0)
+                        if (daily.isNotEmpty()) {
+                            controller.playCloud(CloudPlayback.toQueue(daily), 0)
                         } else {
                             Toast.makeText(context, "暂无可播放曲目", Toast.LENGTH_SHORT).show()
                         }
@@ -253,12 +247,13 @@ fun HomeScreen(innerPadding: PaddingValues) {
                 )
                 HomeRecommendCard(
                     title = "私人雷达",
-                    subtitle = newSongs.firstOrNull()?.name ?: "根据你的收藏生成",
-                    hint = "随机播放",
+                    subtitle = radar.firstOrNull()?.name
+                        ?: if (loggedIn) "暂无推荐" else "登录后可用",
+                    hint = if (radar.isEmpty()) "暂无曲目" else "随机播放",
                     darkBrush = HyperOs4.radarBrush(),
                     onClick = {
-                        if (queue.isNotEmpty()) {
-                            controller.playAll(queue.shuffled(), 0)
+                        if (radar.isNotEmpty()) {
+                            controller.playCloud(CloudPlayback.toQueue(radar.shuffled()), 0)
                         } else {
                             Toast.makeText(context, "暂无可播放曲目", Toast.LENGTH_SHORT).show()
                         }
@@ -284,49 +279,7 @@ fun HomeScreen(innerPadding: PaddingValues) {
             }
         }
 
-        // 榜单
-        if (ranks.isNotEmpty()) {
-            item(key = "rankTitle") {
-                SectionHeader(title = "排行榜", subtitle = "实时更新的官方榜单", dark = dark)
-            }
-            item(key = "rankList") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    itemsIndexed(ranks, key = { index, rank -> "rank_${rank.rankId}_$index" }) { _, rank ->
-                        RankCard(
-                            rank = rank,
-                            loading = playingRankId == rank.rankId,
-                            dark = dark,
-                            onClick = {
-                                if (playingRankId != null) return@RankCard
-                                if (rank.rankId <= 0) {
-                                    Toast.makeText(context, "该榜单暂不可播放", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    playingRankId = rank.rankId
-                                    scope.launch {
-                                        val songs = runCatching {
-                                            KugouApi.rankSongs(
-                                                KugouAccountStore.device(context),
-                                                KugouAccountStore.userid(context).orEmpty(),
-                                                KugouAccountStore.token(context).orEmpty(),
-                                                rank.rankId,
-                                            )
-                                        }.getOrNull()
-                                        playingRankId = null
-                                        if (songs.isNullOrEmpty()) {
-                                            Toast.makeText(context, "榜单加载失败，请稍后重试", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            controller.playCloud(CloudPlayback.toQueue(songs), 0)
-                                        }
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        // 推荐卡片族
+        // 推荐卡片族（md3Music conceptCard / discoveryCards 分区）
         cards.forEach { card ->
             if (card.songs.isNotEmpty()) {
                 item(key = "cardTitle_${card.cardId}") {
@@ -501,41 +454,6 @@ private fun HomeRecommendCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-/** 榜单卡：封面 + 榜单名 + 曲目数，点击加载并播放 */
-@Composable
-private fun RankCard(
-    rank: KugouApi.CloudRank,
-    loading: Boolean,
-    dark: Boolean,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .width(104.dp)
-            .clip(HyperOs4.CardShape)
-            .clickable { onClick() },
-    ) {
-        RemoteCover(
-            url = rank.cover,
-            modifier = Modifier.size(104.dp),
-            cornerRadius = 14.dp,
-        )
-        Spacer(Modifier.height(8.dp))
-        BasicText(
-            text = rank.rankName,
-            style = TextStyle(fontSize = 13.sp, color = HyperOs4.title(dark)),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(2.dp))
-        BasicText(
-            text = if (loading) "加载中…" else "${rank.songCount} 首",
-            style = HyperOs4.caption(dark),
-            maxLines = 1,
-        )
     }
 }
 

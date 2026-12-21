@@ -1,6 +1,5 @@
 package com.hyper.player.ui.screens
 
-import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.widget.Toast
@@ -26,6 +25,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,30 +39,51 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.hyper.player.data.AppSettings
 import com.hyper.player.data.AudioCacheManager
 import com.hyper.player.ui.AppIcons
 import com.hyper.player.ui.theme.HyperOs4
 import kotlinx.coroutines.launch
 
+/**
+ * 三级设置页通用骨架：顶栏 + 可滚动内容区，背景、圆角与间距全部沿用设置页令牌。
+ * 外观/播放等三级页共用，保证风格与设置首页完全一致。
+ */
+@Composable
+internal fun SettingsPageScaffold(
+    title: String,
+    dark: Boolean,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(HyperOs4.background(dark))
+            .statusBarsPadding(),
+    ) {
+        SettingsTopBar(title = title, onBack = onBack, dark = dark)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = HyperOs4.ScreenPaddingH)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(HyperOs4.GroupSpacing),
+        ) {
+            content()
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+
 /** 设置条目数据 */
 private data class SettingEntry(
     val title: String,
     val subtitle: String,
-)
-
-private val appearanceEntries = listOf(
-    SettingEntry("外观", "跟随系统 · 主题/取色/模糊"),
-    SettingEntry("播放", "音质 极高 · 播放行为"),
-    SettingEntry("歌词", "字号/对齐/翻译/辉光"),
-)
-
-private val privacyEntries = listOf(
-    SettingEntry("隐私与手势", "无痕模式 · 下滑收起"),
-    SettingEntry("备用音源", "未启用 · 解锁无版权歌曲"),
-)
-
-private val screenEntries = listOf(
-    SettingEntry("背屏", "亮屏自动投射 · 虚拟屏"),
 )
 
 private val aboutEntries = listOf(
@@ -79,10 +100,21 @@ private val aboutEntries = listOf(
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenNetworkCache: () -> Unit = {},
+    onOpenAppearance: () -> Unit = {},
+    onOpenPlayback: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val dark = isSystemInDarkTheme()
+    val dark = AppSettings.isDark(isSystemInDarkTheme())
+    // 外观/音质摘要实时订阅，三级页改动返回本页立即反映最新值
+    val followSystemDark by AppSettings.followSystemDark.collectAsState()
+    val themeMode by AppSettings.themeMode.collectAsState()
+    val qualityValue by AppSettings.quality.collectAsState()
+    val appearanceValue = when {
+        followSystemDark -> "跟随系统"
+        themeMode == AppSettings.THEME_DARK -> "深色"
+        else -> "浅色"
+    }
 
     var cacheDays by remember { mutableStateOf(AudioCacheManager.cacheDays(context)) }
     // -1 表示占用大小还没算出来（IO 线程统计，首帧不阻塞）
@@ -124,17 +156,28 @@ fun SettingsScreen(
 
             SettingGroup(dark = dark, title = "外观与播放") {
                 SettingCard(dark = dark) {
-                    appearanceEntries.forEachIndexed { index, entry ->
-                        SettingRow(
-                            title = entry.title,
-                            subtitle = entry.subtitle,
-                            dark = dark,
-                            onClick = { notReady(entry.title) },
-                        )
-                        if (index != appearanceEntries.lastIndex) {
-                            SettingDivider(HyperOs4.dividerSubtle(dark))
-                        }
-                    }
+                    SettingRow(
+                        title = "外观",
+                        subtitle = "深浅色模式 · 跟随系统",
+                        valueText = appearanceValue,
+                        dark = dark,
+                        onClick = onOpenAppearance,
+                    )
+                    SettingDivider(HyperOs4.dividerSubtle(dark))
+                    SettingRow(
+                        title = "播放",
+                        subtitle = "音质档位 · 播放行为",
+                        valueText = AppSettings.qualityTitleOf(qualityValue),
+                        dark = dark,
+                        onClick = onOpenPlayback,
+                    )
+                    SettingDivider(HyperOs4.dividerSubtle(dark))
+                    SettingRow(
+                        title = "歌词",
+                        subtitle = "字号/对齐/翻译/辉光",
+                        dark = dark,
+                        onClick = { notReady("歌词") },
+                    )
                 }
             }
 
@@ -151,33 +194,12 @@ fun SettingsScreen(
 
             SettingGroup(dark = dark, title = "隐私与手势") {
                 SettingCard(dark = dark) {
-                    privacyEntries.forEachIndexed { index, entry ->
-                        SettingRow(
-                            title = entry.title,
-                            subtitle = entry.subtitle,
-                            dark = dark,
-                            onClick = { notReady(entry.title) },
-                        )
-                        if (index != privacyEntries.lastIndex) {
-                            SettingDivider(HyperOs4.dividerSubtle(dark))
-                        }
-                    }
-                }
-            }
-
-            SettingGroup(dark = dark, title = "屏幕") {
-                SettingCard(dark = dark) {
-                    screenEntries.forEachIndexed { index, entry ->
-                        SettingRow(
-                            title = entry.title,
-                            subtitle = entry.subtitle,
-                            dark = dark,
-                            onClick = { notReady(entry.title) },
-                        )
-                        if (index != screenEntries.lastIndex) {
-                            SettingDivider(HyperOs4.dividerSubtle(dark))
-                        }
-                    }
+                    SettingRow(
+                        title = "隐私与手势",
+                        subtitle = "无痕模式 · 下滑收起",
+                        dark = dark,
+                        onClick = { notReady("隐私与手势") },
+                    )
                 }
             }
 
@@ -317,7 +339,7 @@ fun NetworkCacheScreen(
 
 /** 页面顶栏：返回 + 大标题 */
 @Composable
-private fun SettingsTopBar(
+internal fun SettingsTopBar(
     title: String,
     onBack: () -> Unit,
     dark: Boolean,
@@ -355,7 +377,7 @@ private fun SettingsTopBar(
 
 /** 分组：标题 + 卡片 */
 @Composable
-private fun SettingGroup(
+internal fun SettingGroup(
     dark: Boolean,
     title: String,
     content: @Composable () -> Unit,
@@ -375,7 +397,7 @@ private fun SettingGroup(
 
 /** 分组卡片容器 */
 @Composable
-private fun SettingCard(
+internal fun SettingCard(
     dark: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
@@ -391,7 +413,7 @@ private fun SettingCard(
 
 /** 单条设置项：标题 + 副标题 + 右侧值 + 箭头 */
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     title: String,
     subtitle: String,
     dark: Boolean,
@@ -445,7 +467,7 @@ private fun SettingRow(
 
 /** 条目之间的细分隔线 */
 @Composable
-private fun SettingDivider(color: androidx.compose.ui.graphics.Color) {
+internal fun SettingDivider(color: androidx.compose.ui.graphics.Color) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
