@@ -197,7 +197,6 @@ fun MyPlaylistDetailScreen(
             SettingCard(dark = dark) {
                 SettingNote(
                     text = "歌名与歌手已按云端原始信息纠正：形如「歌手1、歌手2-歌曲名字」的整串标题会拆成歌手与歌名分别展示。点击任意曲目即从该曲开始播放，当前播放曲目高亮显示。",
-                    dark = dark,
                 )
             }
         }
