@@ -31,7 +31,8 @@ AIGC:
 ## 已实现功能（当前进度）
 
 ### 1. 主框架与导航
-- Miuix `Scaffold`，底部为 **Miuix 官方悬浮底栏** `FloatingNavigationBar` + `FloatingNavigationBarItem`（包装于 `ui/components/MiuixBottomBar.kt`，悬浮于内容之上，左右留边距、底部留间距），三个 tab：**发现 / 本地音乐 / 我的**，图标复用 `AppIcons`。
+- 底部为 **Miuix 官方底栏**（封装于 `ui/components/MiuixBottomBar.kt`），三 tab：**发现 / 本地音乐 / 我的**，图标复用 `AppIcons`。
+- 底栏支持**悬浮式 `FloatingNavigationBar`** 与**常规式 `NavigationBar`** 两种样式，由「我的 - 设置 - 外观 - 底栏」切换；样式、显示模式、背景配色、圆角、水平外边距、阴影高度、分隔线、窗口内边距、选中图标颜色全部可在设置页调整，写入 `AppSettings` 后由 `MainApp` 读取并即时作用到真实底栏组件。
 - 选中 tab 用 `rememberSaveable` 保存，旋转与进程重建不丢失。
 - 二级页面（账号、设置、外观、播放设置、网络与缓存、播放详情、发现页搜索、歌单详情）统一由 `BackHandler` 接管返回；二级页自行处理状态栏 / 导航栏避让。
 - 迷你播放条 `MiniPlayer` 常驻底栏上方，二级页同样可见。
@@ -108,12 +109,14 @@ AIGC:
 - 清理时机：应用启动与开始播放前各触发一次，全部在 IO 线程执行。
 
 ### 11. 设置页
-- 标题「设置」，副标题「外观、播放与本地缓存」，HyperOS4 风格圆角卡片分组，深浅色分别取值。
+- 标题「设置」，副标题「外观、播放与本地缓存」；整体基于 `miuix-preference` 实现：分组标题用 `SmallTitle`，卡片用 Miuix `Card`，条目用 `ArrowPreference`、开关用 `SwitchPreference`、下拉选择用 `OverlayDropdownPreference`。**原自写控件 `ui/components/SettingsControls.kt`（分段选择、自绘开关、开关行）已整体移除**，仅保留同类说明文案组件。
 - 分组结构：**外观与播放**（外观 / 播放 / 歌词）、**网络与缓存**（单条入口，右侧展示缓存天数与占用摘要）、**隐私与手势**、**关于 HyperMusic**。
 - 二级页（可交互）：
-  - **外观**（`AppearanceSettingsScreen`）：浅色 / 深色分段选择 + 「跟随系统深浅色」开关，写入 `AppSettings`（键 `theme_mode`、`follow_system_dark`），设置类页面保存后即按新偏好取色。
+  - **外观**（`AppearanceSettingsScreen`）：
+    - 深浅色：`SwitchPreference` 跟随系统 + `OverlayDropdownPreference` 手动选择浅色 / 深色，写入 `AppSettings`（键 `theme_mode`、`follow_system_dark`）。
+    - **底栏**（完整覆盖 Miuix `NavigationBar` / `FloatingNavigationBar` 可配参数）：底栏样式（悬浮式 / 常规式）、显示模式（图标+文字 / 仅图标 / 图标+选中文字，仅常规式启用）、背景配色（跟随主题 / 主题容器色 / 自定义预设色）、自定义底色（5 组预设，浅深双色）、圆角（0 / 16 / 24 / 28 / 36 dp，仅悬浮式启用）、水平外边距（0 / 8 / 12 / 20 / 36 dp，仅悬浮式启用）、阴影高度（无 / 1 / 4 / 8 / 12 dp，仅悬浮式启用）、显示分隔线开关、自动避让窗口内边距开关、选中图标颜色（跟随主题 / 自定义选中色，5 组预设）、自定义选中色。全部持久化到 `AppSettings`（`bar_*` 键），`MainApp` 收集后注入 `MiuixBottomBar`，即时生效。
   - **播放**（`PlaybackSettingsScreen`）：音质档位选择 **标准 / 较高 / 无损 / Hi-Res**（`128` / `320` / `flac` / `high`），选择后写入 `AppSettings`（键 `play_quality`）并同步 `CloudPlayback.setQuality`，下一首起生效；账号无对应权限时由接口自动回落到较低档位，缓存按档位区分，切换档位不会复用旧档位缓存。
-  - **网络与缓存**（`NetworkCacheScreen`）：缓存天数选择、当前缓存占用统计、立即清理缓存；说明文案明确「只缓存最近播放过的云端音频临时文件，超保留天数或 1GB 上限自动清理，不影响本地音乐」。
+  - **网络与缓存**（`NetworkCacheScreen`）：缓存天数选择（`OverlayDropdownPreference`）、当前缓存占用统计、立即清理缓存；说明文案明确「只缓存最近播放过的云端音频临时文件，超保留天数或 1GB 上限自动清理，不影响本地音乐」。
 - 「歌词」「隐私与手势」「关于」三个入口当前仍为「暂未接入」提示占位，尚未实现具体功能。
 - **已移除项**：设置页已彻底删除「备用音源」与「屏幕-背屏」两个入口，对应的三级页（`BackupSourceSettingsScreen` / `BackScreenSettingsScreen`）与持久化键（`KEY_BACKUP_SOURCE` / `KEY_BACK_SCREEN`）一并删除，代码中不再存在相关引用。
 
@@ -126,7 +129,7 @@ AIGC:
 
 ### 13. 界面风格与主题
 - `ui/theme/HyperOs4.kt` 提供统一设计令牌：卡片圆角 20dp、内层圆角 12dp、列表项 16dp、胶囊形、页边距 16dp / 顶部 12dp、分组间距 18dp、行高 52dp，以及标题 / 正文 / 弱提示 / 分隔线 / 强调色等深浅色双套取值。
-- 柔光玻璃视觉：搜索胶囊入口、工具栏等仍使用线性渐变玻璃底色（`glassBar`）、顶部高光（`glassGlow`）、1dp 描边（`glassBorder`）、选中态（`glassSelected`）与柔和阴影（`glassShadow`），配合工具栏 `ambientColor` / `spotColor` 阴影；**底栏已改用 Miuix `FloatingNavigationBar`**，不再自绘玻璃底栏。
+- 柔光玻璃视觉：搜索胶囊入口、工具栏等仍使用线性渐变玻璃底色（`glassBar`）、顶部高光（`glassGlow`）、1dp 描边（`glassBorder`）、选中态（`glassSelected`）与柔和阴影（`glassShadow`），配合工具栏 `ambientColor` / `spotColor` 阴影；**底栏已改用 Miuix `NavigationBar` / `FloatingNavigationBar`**，不再自绘玻璃底栏。
 - 过渡动画组件：`ui/components/PageTransition.kt` 的 `PageSwitch(routeKey, durationMillis = 240, slideOffset = 16.dp)` 实现新页面淡入 + 自下方上移、旧页面淡出，仅依赖 Compose animation-core；目前已在组件层提供、尚未在全部页面路由上铺开。
 - 深浅色：`MainActivity` 的 `ThemeController` 已与偏好联动——`followSystemDark` 为真时用 `ColorSchemeMode.System` 跟随系统，否则按 `AppSettings.isDark(...)` 结果锁定 `ColorSchemeMode.Dark` / `Light`；主色为 HyperOS 绿 `#26A98B` 系（`ui/theme/MiuixColorSchemes.kt` 覆盖 `lightColorScheme` / `darkColorScheme` 的 primary 系令牌），设置类页面读取同一偏好，即时换肤。
 
@@ -173,7 +176,7 @@ HyperMusic/
       └─ java/com/hyper/player/
          ├─ MainActivity.kt               # 入口：MiuixTheme + ThemeController + 启动清理缓存 + 自动签到
          ├─ data/
-         │  ├─ AppSettings.kt            # 外观深浅色 / 跟随系统 / 播放音质偏好（SharedPreferences）
+         │  ├─ AppSettings.kt            # 外观深浅色 / 跟随系统 / 播放音质 / 底栏外观偏好（SharedPreferences）
          │  ├─ LocalAudioScanner.kt      # MediaStore 扫描
          │  ├─ LocalAudioStore.kt        # 扫描结果持久化
          │  ├─ KugouApi.kt               # 酷狗概念版接口与签名（登录/签到/歌单/搜索/推荐/播放地址/设备注册）
@@ -194,14 +197,13 @@ HyperMusic/
             ├─ MainApp.kt                # Scaffold + Miuix 悬浮底栏 + 迷你播放条 + 二级页面路由
             ├─ AppIcons.kt               # 内置 ImageVector 图标
             ├─ theme/HyperOs4.kt         # HyperOS4 设计令牌与玻璃/渐变配色
-├─ theme/MiuixColorSchemes.kt # Miuix 色板（HyperOS 绿主色，浅/深两套）
+            ├─ theme/MiuixColorSchemes.kt # Miuix 色板（HyperOS 绿主色，浅/深两套）
             ├─ components/
             │  ├─ CoverArt.kt            # 内嵌封面 / 网络封面 + 占位图
             │  ├─ MiniPlayer.kt          # 底部迷你播放条（含进度与错误提示）
-            │  ├─ MiuixBottomBar.kt      # Miuix FloatingNavigationBar 悬浮底栏封装
+            │  ├─ MiuixBottomBar.kt      # 底栏封装：悬浮式 / 常规式 + 全部外观参数与预设色
             │  ├─ PageTransition.kt      # PageSwitch 页面切换过渡（淡入 + 上移）
-            │  ├─ PullToRefresh.kt       # 下拉刷新容器与指示器
-            │  └─ SettingsControls.kt    # 设置页通用控件（分组、开关、分段选择）
+            │  └─ PullToRefresh.kt       # 下拉刷新容器与指示器
             └─ screens/
                ├─ HomeScreen.kt          # 发现：问候 + 搜索入口 + 双推荐卡 + 卡片族 + 为你推荐
                ├─ CloudSearchScreen.kt   # 云端搜索结果页：分页、失败/空态区分

@@ -40,11 +40,10 @@ import com.hyper.player.player.CloudPlayback
 import com.hyper.player.player.PlaybackController
 import com.hyper.player.ui.AppIcons
 import com.hyper.player.ui.components.RemoteCover
-import com.hyper.player.ui.components.SegmentedControl
-import com.hyper.player.ui.components.SettingsNote
 import com.hyper.player.ui.theme.HyperOs4
 import java.text.Collator
 import java.util.Locale
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 
 /** 排序方式：0 默认顺序（接口原始顺序）/ 1 歌名 / 2 歌手 / 3 时长 */
 internal const val PLAYLIST_SORT_DEFAULT = 0
@@ -155,23 +154,13 @@ fun MyPlaylistDetailScreen(
 
         SettingGroup(dark = dark, title = "排序方式") {
             SettingCard(dark = dark) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(HyperOs4.CardPaddingH),
-                ) {
-                    SegmentedControl(
-                        options = playlistSortOptions,
-                        selectedIndex = sortIndex,
-                        dark = dark,
-                        onSelected = { index -> sortIndex = index },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    BasicText(
-                        text = "排序只在本地对已加载曲目重排，不会重新请求歌单数据。",
-                        style = HyperOs4.caption(dark),
-                    )
-                }
+                OverlayDropdownPreference(
+                    title = "排序方式",
+                    summary = "排序只在本地对已加载曲目重排，不会重新请求歌单数据。",
+                    items = playlistSortOptions,
+                    selectedIndex = sortIndex,
+                    onSelectedIndexChange = { index -> sortIndex = index },
+                )
             }
         }
 
@@ -206,7 +195,7 @@ fun MyPlaylistDetailScreen(
 
         SettingGroup(dark = dark, title = "说明") {
             SettingCard(dark = dark) {
-                SettingsNote(
+                SettingNote(
                     text = "歌名与歌手已按云端原始信息纠正：形如「歌手1、歌手2-歌曲名字」的整串标题会拆成歌手与歌名分别展示。点击任意曲目即从该曲开始播放，当前播放曲目高亮显示。",
                     dark = dark,
                 )
