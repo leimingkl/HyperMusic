@@ -10,6 +10,8 @@ AIGC:
 ---
 # HyperMusic —— 基于 Miuix 的音乐播放器
 
+> **项目状态：暂时搁置（2026-12-22）。** 现有自建框架与 Miuix 组件库冲突较多，后续计划重写 Miuix 框架作为基础，再逐步补齐音乐功能；仓库代码与 Actions 构建链路保持可用，暂不继续提交功能更新。
+
 一款 Android 音乐播放器：界面基于 [Miuix](https://github.com/compose-miuix-ui/miuix)（Compose Multiplatform 的 Android 构件），播放内核为 AndroidX Media3 / ExoPlayer，账号体系仅接入**酷狗概念版扫码登录**（含每日自动签到），并支持云端搜索、云端推荐、云端歌单与收藏浏览、云端歌曲播放及本地音频缓存。构建走 GitHub Actions 云端完成。
 
 ## 基本信息
